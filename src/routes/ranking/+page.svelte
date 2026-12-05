@@ -202,7 +202,10 @@
     }
   }
 
+  let fetchSeq = 0;
+
   async function runFetch() {
+    const seq = ++fetchSeq;
     pending = true;
     error = null;
     try {
@@ -218,6 +221,7 @@
           page,
           pageSize: 50,
         });
+        if (seq !== fetchSeq) return;
         items = resp.items;
         hasNext = resp.hasNext;
         const sortLabel = SHORT_SORTS.find((s) => s.value === shortSort)?.label ?? shortSort;
@@ -228,6 +232,7 @@
         const params = new URLSearchParams({ term, page: String(page) });
         const url = `https://www.nicovideo.jp/ranking/genre/${genreKey}?${params}`;
         const html = await invoke<string>('fetch_ranking_html', { url });
+        if (seq !== fetchSeq) return;
         const { parsed } = extractAndParse(html);
         const ranking = parsed.data.response.$getTeibanRanking.data;
         items = ranking.items;
@@ -236,11 +241,12 @@
       }
       fetchedAt = new Date().toISOString();
     } catch (e) {
+      if (seq !== fetchSeq) return;
       error = String(e);
       items = [];
       hasNext = false;
     } finally {
-      pending = false;
+      if (seq === fetchSeq) pending = false;
     }
   }
 
