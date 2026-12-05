@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { invoke } from '@tauri-apps/api/core';
-  import { extractAndParse, GENRE_KEY_BY_NAME, type RankingItem } from '$lib/nicoran';
+  import { GENRE_KEY_BY_NAME, type RankingItem } from '$lib/nicoran';
+  import { fetchRankingPage } from '$lib/rankingFetch';
   import { formatNumber, formatDate, formatDuration, videoUrl } from '$lib/format';
   import { quickDownload } from '$lib/quickDownload';
   import {
@@ -229,11 +230,8 @@
         label = `ショート - ${genreLabel} - ${sortLabel}`;
       } else {
         const genreKey = GENRE_KEY_BY_NAME[genre];
-        const params = new URLSearchParams({ term, page: String(page) });
-        const url = `https://www.nicovideo.jp/ranking/genre/${genreKey}?${params}`;
-        const html = await invoke<string>('fetch_ranking_html', { url });
+        const parsed = await fetchRankingPage(genreKey, term, page);
         if (seq !== fetchSeq) return;
-        const { parsed } = extractAndParse(html);
         const ranking = parsed.data.response.$getTeibanRanking.data;
         items = ranking.items;
         hasNext = ranking.hasNext;
