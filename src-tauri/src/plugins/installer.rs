@@ -276,8 +276,11 @@ fn read_manifest_text<R: Read + std::io::Seek>(
     })
 }
 
-fn safe_relative_path(file: &zip::read::ZipFile<'_>) -> Result<PathBuf, InstallError> {
-    let raw = file.name().to_string();
+fn safe_relative_path<R: Read>(file: &zip::read::ZipFile<'_, R>) -> Result<PathBuf, InstallError> {
+    let raw = file
+        .name()
+        .map_err(|e| InstallError::UnsafePath(format!("undecodable entry name: {e}")))?
+        .to_string();
     if raw.is_empty() {
         return Err(InstallError::UnsafePath(raw));
     }
@@ -287,7 +290,7 @@ fn safe_relative_path(file: &zip::read::ZipFile<'_>) -> Result<PathBuf, InstallE
     if raw.contains("..") || raw.starts_with('/') || raw.starts_with('\\') || raw.contains(':') {
         return Err(InstallError::UnsafePath(raw));
     }
-    Ok(enclosed.to_path_buf())
+    Ok(enclosed)
 }
 
 #[cfg(test)]
@@ -296,13 +299,14 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::TempDir;
-    use zip::write::FileOptions;
+    use zip::write::SimpleFileOptions;
 
     fn zip_with(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buf = Vec::new();
         {
             let mut writer = zip::ZipWriter::new(Cursor::new(&mut buf));
-            let opts = FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             for (name, body) in files {
                 writer.start_file(*name, opts).unwrap();
                 writer.write_all(body).unwrap();
@@ -337,6 +341,39 @@ mod tests {
     }
 
     #[test]
+    fn unsafe_entry_paths_rejected() {
+        for bad in [
+            "../evil.js",
+            "sub/../../evil.js",
+            "/abs/evil.js",
+            "C:/evil.js",
+            "..\\evil.js",
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let root = tmp.path().join("plugins");
+            std::fs::create_dir_all(&root).unwrap();
+            let body = zip_with(&[
+                ("manifest.json", &manifest_bytes("com.example.evil")),
+                ("index.js", b"export const x = 1;"),
+                (bad, b"pwned"),
+            ]);
+            let err = install_from_zip_bytes(&root, &body, false, "0.1.0").unwrap_err();
+            assert!(
+                matches!(err, InstallError::UnsafePath(_)),
+                "{bad}: expected UnsafePath, got {err:?}"
+            );
+            assert!(
+                !tmp.path().join("evil.js").exists(),
+                "{bad}: escaped the plugins root"
+            );
+            assert!(
+                std::fs::read_dir(&root).unwrap().next().is_none(),
+                "{bad}: left files behind"
+            );
+        }
+    }
+
+    #[test]
     fn missing_manifest_rejected() {
         let tmp = TempDir::new().unwrap();
         let body = zip_with(&[("index.js", b"")]);
@@ -358,7 +395,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut writer = zip::ZipWriter::new(Cursor::new(&mut buf));
-            let opts = zip::write::FileOptions::default();
+            let opts = zip::write::SimpleFileOptions::default();
             writer.start_file("manifest.json", opts).unwrap();
             std::io::Write::write_all(&mut writer, &manifest_bytes("com.example.dir")).unwrap();
             writer.add_directory("index.js", opts).unwrap();
@@ -516,7 +553,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut writer = zip::ZipWriter::new(Cursor::new(&mut buf));
-            let opts = zip::write::FileOptions::default()
+            let opts = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored);
             writer.start_file("manifest.json", opts).unwrap();
             std::io::Write::write_all(&mut writer, &manifest_bytes("com.example.bomb")).unwrap();

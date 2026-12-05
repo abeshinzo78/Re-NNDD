@@ -24,8 +24,11 @@ tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 
 # Plugin host: ZIP インストーラ / minAppVersion semver チェック。
-# どちらも MIT/Apache-2.0 で deny.toml 既存の許可リストに収まる。
-zip = { version = "0.6", default-features = false, features = ["deflate"] }
+# どちらも deny.toml 既存の許可リストに収まる (zip: MIT、deflate 実装の zlib-rs: Zlib)。
+# zip は 9.0.5 未満に展開まわりの advisory (RUSTSEC-2026-0367 など) があるため、
+# それ以上を要求する。使うのは deflate の展開とテスト用の書き込みだけなので、
+# 既定 feature (zopfli / bzip2 / zstd / aes など) は切って flate2 + zlib-rs だけにする。
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 semver = "1"
 
 # Async / runtime
@@ -46,7 +49,9 @@ url = "2"
 sha2 = "0.10"
 
 # Persistence
-rusqlite = { version = "0.40", features = ["bundled", "serde_json"] }
+# bundled の SQLite は libsqlite3-sys 0.39 (rusqlite 0.41) 未満に脆弱性があるため
+# (RUSTSEC-2026-0459)、それ以降の rusqlite を使う。
+rusqlite = { version = "0.43", features = ["bundled", "serde_json"] }
 
 # Errors / logging
 thiserror = "2"
@@ -55,7 +60,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Time
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+# chrono は unmaintained (RUSTSEC-2026-0543) で後継の修正版も無いため使わない。
+# 現在時刻は std::time で取り、RFC 3339 / 日付のパースだけを time で行う。
+time = { version = "0.3", features = ["parsing"] }
 
 # Niconico watch page scraping
 regex = "1"

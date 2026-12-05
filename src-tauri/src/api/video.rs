@@ -88,7 +88,10 @@ fn random_action_track_id() -> String {
         let idx = rng.gen_range(0..CHARS.len());
         id.push(CHARS[idx] as char);
     }
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     format!("{id}_{now}")
 }
 
@@ -910,8 +913,8 @@ fn expires_within(expire_time: Option<&str>, secs: i64) -> bool {
     let Some(raw) = expire_time else {
         return false;
     };
-    match chrono::DateTime::parse_from_rfc3339(raw) {
-        Ok(at) => at.timestamp() - chrono::Utc::now().timestamp() < secs,
+    match time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339) {
+        Ok(at) => at.unix_timestamp() - time::OffsetDateTime::now_utc().unix_timestamp() < secs,
         Err(_) => false,
     }
 }
@@ -1661,6 +1664,14 @@ pub fn pick_best_quality(domand: &DomandSetup) -> Option<(String, String, Option
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn expires_within_reads_rfc3339() {
+        assert!(expires_within(Some("2000-01-01T00:00:00Z"), 60));
+        assert!(!expires_within(Some("2999-01-01T00:00:00+09:00"), 60));
+        assert!(!expires_within(Some("not a date"), 60));
+        assert!(!expires_within(None, 60));
+    }
 
     const V4_PAGE_SM9: &str =
         include_str!("../../tests/fixtures/niconico/watch_page_v4_guest_sm9.html");
