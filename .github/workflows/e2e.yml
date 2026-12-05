@@ -30,7 +30,7 @@ env:
   CARGO_NET_RETRY: '10'
   RUSTUP_MAX_RETRIES: '10'
   RUST_BACKTRACE: '1'
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
 
 jobs:
   e2e:
@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@v6
 
       # WebKitGTK dev stack + the WebDriver (WebKitWebDriver) + Xvfb. Mirrors the
-      # Rust job's deps and adds webkit2gtk-driver / xvfb for the live-app run.
+      # Rust job's deps and adds webkitgtk-webdriver / xvfb for the live-app run.
       #
       # apt は 1〜2 分かかるが Node / Rust / npm の準備とは独立なので background
       # で先行させ、その裏で setup-node / rustup / cache 復元 / npm ci / stub を
@@ -63,7 +63,7 @@ jobs:
             libssl-dev \
             build-essential \
             pkg-config \
-            webkit2gtk-driver \
+            webkitgtk-webdriver \
             xvfb
 
       - name: Setup Node.js ${{ env.NODE_VERSION }}

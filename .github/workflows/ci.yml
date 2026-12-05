@@ -28,7 +28,7 @@ env:
   CARGO_NET_RETRY: '10'
   RUSTUP_MAX_RETRIES: '10'
   RUST_BACKTRACE: '1'
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
 
 jobs:
   # ──────────────────────────────────────────────────────────────────────────
