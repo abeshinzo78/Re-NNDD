@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { invoke } from '@tauri-apps/api/core';
-  import { extractAndParse, GENRE_KEY_BY_NAME, type RankingItem } from '@kongyo2/nicoran-api';
+  import { extractAndParse, GENRE_KEY_BY_NAME, type RankingItem } from '$lib/nicoran';
   import { formatNumber, formatDate, formatDuration, videoUrl } from '$lib/format';
   import { quickDownload } from '$lib/quickDownload';
   import {
