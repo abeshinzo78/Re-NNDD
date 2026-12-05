@@ -1,19 +1,3 @@
-//! HLS m3u8 パーサ。
-//!
-//! 我々が niconico Domand から受け取るのは **MultiVariantPlaylist (master)** と
-//! **MediaPlaylist (variant)** の 2 段構成。Domand は CMAF / fMP4 セグメント
-//! (`*.cmfv`) を返し、暗号化されている場合は `EXT-X-KEY:METHOD=AES-128`、
-//! init segment は `EXT-X-MAP:URI=...,BYTERANGE=...` で示される。
-//!
-//! 実装方針:
-//! - hls.js 互換のフルパースは目指さない。Domand が出すサブセットだけを
-//!   正確に拾う
-//! - URI は base URL で resolve して常に絶対 URL で返す（呼び出し側の
-//!   間違いを減らす）
-//! - パースは pure function。HTTP は別モジュール
-//!
-//! 参考: RFC 8216 §4.3, §4.4
-
 use url::Url;
 
 use crate::error::ApiError;
@@ -21,7 +5,6 @@ use crate::error::ApiError;
 #[derive(Debug, Clone, PartialEq)]
 pub struct MasterPlaylist {
     pub variants: Vec<VariantStream>,
-    /// `GROUP-ID -> AlternateMedia` の辞書。今回は AUDIO のみ拾う。
     pub audio_groups: std::collections::BTreeMap<String, Vec<AlternateMedia>>,
 }
 
@@ -58,13 +41,11 @@ pub struct Segment {
     pub uri: String,
     pub duration_sec: f64,
     pub byte_range: Option<ByteRange>,
-    /// segment 適用時点で有効な暗号鍵情報。`METHOD=NONE` のときは `None`。
     pub key: Option<KeyInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyInfo {
-    /// 通常 "AES-128"。"NONE" は KEY 解除指示で、Segment.key は None になる。
     pub method: String,
     pub uri: Option<String>,
     pub iv: Option<[u8; 16]>,
@@ -76,7 +57,6 @@ pub struct ByteRange {
     pub offset: u64,
 }
 
-/// `#EXTM3U` ヘッダを検証して、改行で正規化済みの行列を返す。
 fn read_playlist_lines(text: &str) -> Result<Vec<String>, ApiError> {
     let lines = normalize_lines(text);
     if lines.first().map(|s| s.as_str()) != Some("#EXTM3U") {
@@ -87,7 +67,6 @@ fn read_playlist_lines(text: &str) -> Result<Vec<String>, ApiError> {
     Ok(lines)
 }
 
-/// Master playlist をパース。
 pub fn parse_master(text: &str, base: &Url) -> Result<MasterPlaylist, ApiError> {
     let lines = read_playlist_lines(text)?;
 
@@ -145,7 +124,6 @@ pub fn parse_master(text: &str, base: &Url) -> Result<MasterPlaylist, ApiError> 
         if line.starts_with('#') {
             continue;
         }
-        // URI 行: 直前の STREAM-INF と紐付ける
         if let Some(p) = pending_stream_inf.take() {
             let uri = resolve_uri(base, line)?;
             variants.push(VariantStream {
@@ -159,7 +137,6 @@ pub fn parse_master(text: &str, base: &Url) -> Result<MasterPlaylist, ApiError> 
         }
     }
 
-    // bandwidth 降順 (None は末尾)
     variants.sort_by_key(|v| std::cmp::Reverse(v.bandwidth.unwrap_or(0)));
 
     Ok(MasterPlaylist {
@@ -168,7 +145,6 @@ pub fn parse_master(text: &str, base: &Url) -> Result<MasterPlaylist, ApiError> 
     })
 }
 
-/// Media playlist をパース。`base` は media playlist 自身の URL。
 pub fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist, ApiError> {
     let lines = read_playlist_lines(text)?;
 
@@ -210,8 +186,6 @@ pub fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist, ApiError> {
             continue;
         }
         if let Some(rest) = line.strip_prefix("#EXT-X-BYTERANGE:") {
-            // RFC 8216 §4.3.2.2: "n[@o]"; offset 省略時は前 segment の末尾。
-            // EXTINF の前後どちらでも書けるので独立に保持する。
             if let Some((br, new_end)) = parse_byte_range(rest.trim(), last_segment_end) {
                 pending_byte_range = Some(br);
                 last_segment_end = new_end;
@@ -225,7 +199,6 @@ pub fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist, ApiError> {
         if line.starts_with('#') {
             continue;
         }
-        // URI 行 — pending を吸収して 1 segment 確定
         if let Some(dur) = pending_dur.take() {
             let uri = resolve_uri(base, line)?;
             segments.push(Segment {
@@ -296,16 +269,13 @@ fn parse_byte_range(s: &str, prev_end: u64) -> Option<(ByteRange, u64)> {
     Some((ByteRange { length, offset }, new_end))
 }
 
-/// `K=V,K2="V,2",K3=V3` 形式の属性リストをパース。
 fn parse_attrs(s: &str) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
     let mut chars = s.chars().peekable();
     while chars.peek().is_some() {
-        // skip spaces
         while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
             chars.next();
         }
-        // key
         let mut key = String::new();
         while let Some(&c) = chars.peek() {
             if c == '=' || c == ',' {
@@ -315,15 +285,12 @@ fn parse_attrs(s: &str) -> std::collections::BTreeMap<String, String> {
             chars.next();
         }
         if chars.peek() != Some(&'=') {
-            // 値なし key (RFC 上想定外、無視)
             if chars.peek() == Some(&',') {
                 chars.next();
             }
             continue;
         }
-        // '='
         chars.next();
-        // value: 引用符ありなら閉じ引用符まで、なしならカンマまで
         let mut val = String::new();
         if chars.peek() == Some(&'"') {
             val.push('"');
@@ -363,7 +330,6 @@ fn normalize_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// 相対 URI を base URL に対して resolve。絶対 URI ならそのまま返す。
 pub fn resolve_uri(base: &Url, uri: &str) -> Result<String, ApiError> {
     let resolved = base
         .join(uri)
@@ -504,7 +470,6 @@ mod tests {
         assert_eq!(s0.length, 1024);
         assert_eq!(s0.offset, 816);
 
-        // 2 つ目は offset 省略 → 直前 segment 末尾 (816+1024=1840) から
         let s1 = p.segments[1].byte_range.unwrap();
         assert_eq!(s1.length, 2048);
         assert_eq!(s1.offset, 1840);

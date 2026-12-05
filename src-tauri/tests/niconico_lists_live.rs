@@ -1,14 +1,3 @@
-//! 一覧・補助 API (チャンネル動画一覧、getthumbinfo のタグ、`/v1/users/me`) を
-//! 本物の niconico に対して確かめる。
-//!
-//! チャンネル動画一覧は JSON API が廃止されて HTML を読んでいるので、
-//! ページの作りが変わったらまずここで落ちる。
-//!
-//! ```sh
-//! NNDD_TEST_COOKIE='user_session=user_session_...' \
-//!   cargo test --test niconico_lists_live -- --ignored --nocapture --test-threads=1
-//! ```
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use nndd_next_lib::api::account::{fetch_account_state, AccountState};
@@ -30,7 +19,6 @@ async fn get_text_accepting(url: &str, accept: &str) -> String {
     resp.text().await.unwrap()
 }
 
-/// ランキング (アニメ) からチャンネル動画を 1 本探し、その投稿元の ID を返す。
 async fn some_channel_id() -> String {
     let body = get_text(
         "https://www.nicovideo.jp/ranking/genre/zc49b03a?term=24h&page=1&responseType=json",
@@ -80,7 +68,6 @@ async fn channel_video_list_is_scrapable() {
         assert!(v.thumbnail_url.is_some(), "{v:?}");
     }
 
-    // 再生数順に並べ替えられること。
     let url = channel_videos_url("https://ch.nicovideo.jp", &channel, 1, "viewCount", "desc");
     let by_views = parse_channel_videos_html(&get_text(&url).await);
     let views: Vec<i64> = by_views
@@ -97,7 +84,6 @@ async fn channel_video_list_is_scrapable() {
 #[tokio::test]
 #[ignore = "外部ネットワーク (ch.nicovideo.jp) が要る"]
 async fn channel_video_list_pages_through_large_channels() {
-    // 20 件を超える一覧の 2 ページ目が別の動画になること。
     let channel = std::env::var("NNDD_TEST_LARGE_CHANNEL").unwrap_or_else(|_| "2632720".into());
     let first = parse_channel_videos_html(
         &get_text(&channel_videos_url(
@@ -138,7 +124,6 @@ async fn channel_video_list_pages_through_large_channels() {
 #[tokio::test]
 #[ignore = "外部ネットワーク (ext.nicovideo.jp) が要る"]
 async fn thumbinfo_tags_carry_lock_state() {
-    // アプリと同じ Accept で取る (XML だけを受け付けると 406 になる)。
     let xml = get_text_accepting(
         "https://ext.nicovideo.jp/api/getthumbinfo/sm9",
         THUMBINFO_ACCEPT,

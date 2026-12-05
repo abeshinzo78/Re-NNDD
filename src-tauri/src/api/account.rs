@@ -1,10 +1,3 @@
-//! ログイン中のアカウント (`nvapi /v1/users/me`)。
-//!
-//! 保存してある `user_session` がまだ有効かを確かめるのに使う。niconico の
-//! セッションは期限が切れても多くの API がゲスト扱いで 200 を返すので、
-//! 「Cookie を持っている」だけでは本当にログインできているか分からない。
-//! `/v1/users/me` は無効なセッションに `401 UNAUTHORIZED` を返す。
-
 use std::time::Duration;
 
 use reqwest::header;
@@ -28,21 +21,15 @@ pub struct AccountInfo {
     pub icon_url: Option<String>,
 }
 
-/// セッションの状態。フロントの設定画面がそのまま表示に使う。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum AccountState {
-    /// `user_session` を持っていない。
     LoggedOut,
-    /// 有効なセッション。
     Valid { account: AccountInfo },
-    /// `user_session` はあるが niconico に拒否された (期限切れ・ログアウト済み)。
     Expired,
-    /// 通信エラーなどで判定できなかった。
     Unknown { message: String },
 }
 
-/// `/v1/users/me` の `data.user` を読む。
 pub fn parse_account(body: &[u8]) -> Result<AccountInfo, ApiError> {
     let root: Value = serde_json::from_slice(body)?;
     let user = root
@@ -73,7 +60,6 @@ pub fn parse_account(body: &[u8]) -> Result<AccountInfo, ApiError> {
     })
 }
 
-/// 保存中のセッションで `/v1/users/me` を叩いて状態を返す。
 pub async fn fetch_account_state(session: &SessionStore) -> AccountState {
     fetch_account_state_at(NVAPI_BASE, session).await
 }
@@ -91,7 +77,6 @@ pub async fn fetch_account_state_at(base: &str, session: &SessionStore) -> Accou
     }
 }
 
-/// `Ok(None)` はセッションが拒否された (401/403)。
 async fn request_account(base: &str, cookie: &str) -> Result<Option<AccountInfo>, ApiError> {
     let http = reqwest::Client::builder()
         .user_agent(BROWSER_UA)

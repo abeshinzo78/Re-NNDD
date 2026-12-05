@@ -1,10 +1,3 @@
-//! Phase 1.2: HLS ダウンローダ。
-//!
-//! 構成:
-//! - [`hls`]: m3u8 パーサ（master / media playlist）
-//! - [`fetch`]: Domand 用 niconico-friendly HTTP クライアント
-//! - [`run`]: オーケストレータ。1 ジョブ分の DL を実行する
-
 pub mod aes;
 pub mod burnin;
 pub mod fetch;

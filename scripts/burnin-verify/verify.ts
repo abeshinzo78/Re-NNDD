@@ -1,16 +1,3 @@
-//! REAL end-to-end verification harness for the comment burn-in export feature.
-//!
-//! Fetches REAL niconico comments + the REAL video for sm9 using an authenticated
-//! cookie, renders niconicomments frame-by-frame under @napi-rs/canvas, streams
-//! the PNG frames into the ffmpeg sidecar (image2pipe) with the EXACT filter graph from
-//! src-tauri/src/downloader/burnin.rs, and writes output.mp4 + sample frames.
-//!
-//! Mirrors the Rust path:
-//!   - api/video.rs   : watch-page fetch + server-response meta extraction + html_unescape
-//!   - api/comment.rs : POST {server}/v1/threads
-//!   - downloader/burnin.rs : overlay_filter() + spawn_session() ffmpeg args
-//!   - lib/burnin/core.ts + comments.ts : the shared frame loop + v1 projection
-
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,11 +12,6 @@ import { toV1Threads } from '../../src/lib/burnin/comments';
 import type { FrameSink } from '../../src/lib/burnin/core';
 import type { NvCommentSetup, PlayerComment } from '../../src/lib/player/types';
 
-// ---------------------------------------------------------------------------
-// Constants (mirror the Rust constants verbatim where applicable)
-// ---------------------------------------------------------------------------
-// The niconico `user_session` cookie value. Provide it via the NICO_USER_SESSION
-// env var — NEVER hardcode a real session token in source (it is a secret).
 const COOKIE_VALUE = process.env.NICO_USER_SESSION ?? '';
 if (!COOKIE_VALUE) {
   console.error(
@@ -40,7 +22,6 @@ if (!COOKIE_VALUE) {
   process.exit(1);
 }
 const COOKIE_HEADER = `user_session=${COOKIE_VALUE}`;
-// api/video.rs BROWSER_UA
 const BROWSER_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const FRONTEND_ID = '6';
@@ -49,14 +30,11 @@ const FRONTEND_VERSION = '0';
 const VIDEO_ID = 'sm9';
 const WATCH_URL = `https://www.nicovideo.jp/watch/${VIDEO_ID}`;
 
-// 安全な一意の一時ディレクトリを作る (CodeQL: 予測可能な temp パスを避ける)。
 const OUT_DIR = mkdtempSync(join(tmpdir(), 'burnin-verify-'));
 const INPUT_MP4 = `${OUT_DIR}/input.mp4`;
 const OUTPUT_MP4 = `${OUT_DIR}/output.mp4`;
 const COOKIE_FILE = `${OUT_DIR}/cookies.txt`;
 
-// リポジトリルートから実行する前提 (npm スクリプトと同じ)。triple サフィックス
-// 付きのサイドカーバイナリを src-tauri/binaries/ から探す。
 const BIN_DIR = `${process.cwd()}/src-tauri/binaries`;
 function findSidecar(prefix: string): string {
   const hit = readdirSync(BIN_DIR).find((f) => f.startsWith(`${prefix}-`));
@@ -70,24 +48,15 @@ function findSidecar(prefix: string): string {
 const FFMPEG = findSidecar('ffmpeg');
 const YTDLP = findSidecar('yt-dlp');
 
-// Render parameters (fps 30, 1280x720).
 const WIDTH = 1280;
 const HEIGHT = 720;
 const FPS = 30;
 const SS = 0;
-// Default: burn in the FULL video — the exact production path. The real video ends
-// at a fractional second while the frontend feeds ceil(duration)*fps frames, so a
-// few surplus tail frames are produced; the OLD code died there with a broken pipe
-// (os error 109 on Windows / EPIPE on Linux). Set BURNIN_VERIFY_TO=<seconds, may be
-// fractional> to cap the render for a faster run while still exercising that tail.
 const TO: number | undefined = process.env.BURNIN_VERIFY_TO
   ? Number(process.env.BURNIN_VERIFY_TO)
   : undefined;
 const OPACITY = 1.0;
 
-// ---------------------------------------------------------------------------
-// niconicomments polyfill setup — copied VERBATIM from smoke.ts
-// ---------------------------------------------------------------------------
 GlobalFonts.loadSystemFonts();
 console.log('[fonts] loaded families:', GlobalFonts.families.length);
 
@@ -118,9 +87,6 @@ g.OffscreenCanvas = class {
   }
 };
 
-// ---------------------------------------------------------------------------
-// html_unescape — port of api/video.rs::html_unescape (same replace order)
-// ---------------------------------------------------------------------------
 function htmlUnescape(s: string): string {
   const intermediate = s
     .replace(/&quot;/g, '"')
@@ -129,7 +95,6 @@ function htmlUnescape(s: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&');
-  // Decode numeric character references: &#NN; (decimal) and &#xNN; (hex)
   return intermediate.replace(/&#(x?[0-9a-fA-F]+);/g, (whole, num: string) => {
     let codePoint: number | undefined;
     if (num[0] === 'x' || num[0] === 'X') {
@@ -148,12 +113,8 @@ function htmlUnescape(s: string): string {
   });
 }
 
-// <meta name="server-response" content="([^"]*)"  (api/video.rs meta_regex)
 const META_RE = /<meta name="server-response" content="([^"]*)"/;
 
-// ---------------------------------------------------------------------------
-// Step 1: fetch the watch page and extract duration + nvComment
-// ---------------------------------------------------------------------------
 async function fetchWatchData(): Promise<{ durationSec: number; nv: NvCommentSetup }> {
   console.log(`[step1] GET ${WATCH_URL}`);
   const res = await fetch(WATCH_URL, {
@@ -193,9 +154,6 @@ async function fetchWatchData(): Promise<{ durationSec: number; nv: NvCommentSet
   return { durationSec: duration, nv };
 }
 
-// ---------------------------------------------------------------------------
-// Step 1 (cont.): POST {server}/v1/threads  (api/comment.rs)
-// ---------------------------------------------------------------------------
 function parseThreads(envelope: unknown): PlayerComment[] {
   const threads = (envelope as { data?: { threads?: unknown[] } })?.data?.threads;
   if (!Array.isArray(threads)) return [];
@@ -275,9 +233,6 @@ async function fetchComments(nv: NvCommentSetup): Promise<PlayerComment[]> {
   return comments;
 }
 
-// ---------------------------------------------------------------------------
-// Step 2: download the REAL video via yt-dlp sidecar
-// ---------------------------------------------------------------------------
 function run(
   cmd: string,
   args: string[],
@@ -300,10 +255,6 @@ function run(
 }
 
 async function downloadVideo(): Promise<void> {
-  // sm9 only exposes HLS (m3u8) tracks split into video-only + audio-only,
-  // so yt-dlp must mux them with ffmpeg. Point it at our sidecar ffmpeg and
-  // ask it to merge into mp4. Try a height-capped pair first (per the task's
-  // "best[height<=480]/best" intent), then plain best+bestaudio, then bare best.
   const common = [
     '--no-check-certificate',
     '--ffmpeg-location',
@@ -326,7 +277,6 @@ async function downloadVideo(): Promise<void> {
 
   let lastErr = '';
   for (const attempt of attempts) {
-    // A stale partial output would make existsSync lie; clear it first.
     await run('rm', ['-f', INPUT_MP4]);
     const args = attempt.fmt ? [...common, '-f', attempt.fmt, WATCH_URL] : [...common, WATCH_URL];
     console.log(`[step2] yt-dlp -f "${attempt.label}"`);
@@ -342,10 +292,8 @@ async function downloadVideo(): Promise<void> {
   throw new Error(`yt-dlp failed after all attempts. last:\n${lastErr}`);
 }
 
-// Probe via ffmpeg -i (writes to stderr).
 async function probe(file: string): Promise<string> {
   const res = await run(FFMPEG, ['-hide_banner', '-i', file]);
-  // ffmpeg -i with no output returns non-zero; the info is in stderr.
   const lines = res.stderr
     .split('\n')
     .filter((l) => /Duration|Stream|Video:|Audio:|Input #/.test(l))
@@ -353,9 +301,6 @@ async function probe(file: string): Promise<string> {
   return lines;
 }
 
-// ---------------------------------------------------------------------------
-// Step 3: overlay_filter — port of downloader/burnin.rs::overlay_filter
-// ---------------------------------------------------------------------------
 function overlayFilter(width: number, height: number, fps: number, opacity: number): string {
   const op = Math.min(1, Math.max(0, opacity));
   const base =
@@ -369,14 +314,8 @@ function overlayFilter(width: number, height: number, fps: number, opacity: numb
   return `${base};[image]format=rgba,colorchannelmixer=aa=${op.toFixed(4)}[imageop];[video][imageop]overlay=eof_action=pass[output]`;
 }
 
-// ---------------------------------------------------------------------------
-// Step 3: spawn ffmpeg session — port of downloader/burnin.rs::spawn_session
-// ---------------------------------------------------------------------------
 type FfmpegSession = {
   args: string[];
-  /** Returns true if accepted, false if ffmpeg closed stdin (= it has enough
-   *  frames). Mirrors the production Rust path: a broken pipe on the surplus
-   *  tail frames is NOT an error — success is judged by the exit code at finish. */
   writePng: (png: Uint8Array) => Promise<boolean>;
   finish: () => Promise<void>;
   getStderr: () => string;
@@ -395,8 +334,6 @@ function spawnFfmpegSession(filter: string): FfmpegSession {
     '-y',
     '-sws_flags',
     'spline+accurate_rnd+full_chroma_int',
-    // Cap the input only when BURNIN_VERIFY_TO is set; otherwise burn the FULL
-    // video (production parity — no -t).
     ...(TO !== undefined ? ['-t', String(TO)] : []),
     '-i',
     INPUT_MP4,
@@ -448,19 +385,13 @@ function spawnFfmpegSession(filter: string): FfmpegSession {
     spawnError = e;
   });
 
-  // Capture the process exit ONCE at spawn time. In the surplus-tail case ffmpeg
-  // can emit 'close' between the broken-pipe write and the finish() call, so a
-  // listener registered lazily inside finish() would miss it and hang forever.
-  // Registering here guarantees the exit is observed regardless of timing.
   const exit: Promise<number | null> = new Promise((resolve) => {
     child.once('close', (code) => resolve(code));
-    child.once('error', () => resolve(null)); // spawn failure: unblock finish()
+    child.once('error', () => resolve(null));
   });
 
   const stdin = child.stdin;
   let closed = false;
-  // Swallow any stray async EPIPE so an error between writes never crashes the
-  // process; the exit code is the source of truth.
   stdin.on('error', (e: NodeJS.ErrnoException) => {
     if (isSinkClosed(e.code)) closed = true;
   });
@@ -475,8 +406,6 @@ function spawnFfmpegSession(filter: string): FfmpegSession {
         resolve(false);
         return;
       }
-      // The write callback fires after flush (or error), which also gives us
-      // natural backpressure handling.
       stdin.write(Buffer.from(png), (err?: NodeJS.ErrnoException | null) => {
         if (!err) {
           resolve(true);
@@ -492,9 +421,7 @@ function spawnFfmpegSession(filter: string): FfmpegSession {
   const finish = async (): Promise<void> => {
     try {
       stdin.end();
-    } catch {
-      /* already closed */
-    }
+    } catch {}
     const code = await exit;
     if (spawnError) throw spawnError;
     if (code !== 0) {
@@ -507,14 +434,9 @@ function spawnFfmpegSession(filter: string): FfmpegSession {
   return { args, writePng, finish, getStderr: () => stderr };
 }
 
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
 async function main() {
   const t0 = Date.now();
 
-  // Setup: OUT_DIR is already created by mkdtempSync. Generate the yt-dlp
-  // Netscape cookie file from the NICO_USER_SESSION env var (self-contained).
   console.log(`[setup] work dir: ${OUT_DIR}`);
   const expiry = Math.floor(Date.now() / 1000) + 31_536_000;
   writeFileSync(
@@ -522,19 +444,12 @@ async function main() {
     `# Netscape HTTP Cookie File\n.nicovideo.jp\tTRUE\t/\tTRUE\t${expiry}\tuser_session\t${COOKIE_VALUE}\n`,
   );
 
-  // Step 1: comments
   const { durationSec, nv } = await fetchWatchData();
   const comments = await fetchComments(nv);
   if (comments.length === 0) {
     throw new Error('no comments fetched — aborting (expected thousands for sm9)');
   }
 
-  // Production parity: downloaded snapshots store `posted_at` as a Unix-seconds
-  // STRING (load_snapshot_comments serializes i64.to_string()), unlike the online
-  // API's ISO `postedAt`. Simulate that here so we exercise the SAME input the
-  // real burn-in path sees. toV1Threads()/toIsoPostedAt() must normalize it back
-  // to ISO, otherwise niconicomments misclassifies (0.2.x) or drops (0.3.x) every
-  // comment with a postedAt.
   if (process.env.SIMULATE_LOCAL !== '0') {
     for (const c of comments) {
       if (c.postedAt) {
@@ -545,18 +460,15 @@ async function main() {
     console.log('[step1] simulated local storage: postedAt -> Unix-seconds string');
   }
 
-  // Step 2: video
   await downloadVideo();
   const probeInfo = await probe(INPUT_MP4);
   console.log('[step2] ffmpeg probe of input.mp4:\n' + probeInfo);
 
-  // Step 3: render + overlay
   const filter = overlayFilter(WIDTH, HEIGHT, FPS, OPACITY);
   console.log('[step3] filter_complex:\n' + filter);
 
   const canvas = createCanvas(WIDTH, HEIGHT);
 
-  // Capture the transparent empty PNG BEFORE creating niconicomments (blank canvas).
   const emptyPng: Uint8Array = canvas.toBuffer('image/png');
   console.log(`[step3] empty (transparent) PNG captured: ${emptyPng.length} bytes`);
 
@@ -597,7 +509,7 @@ async function main() {
     fps: FPS,
     durationSec,
     ssSec: SS,
-    toSec: TO, // undefined => full video (production parity)
+    toSec: TO,
     sink,
     onProgress: (rendered, totalFrames) => {
       if (rendered % 60 === 0 || rendered === totalFrames) {
@@ -624,14 +536,11 @@ async function main() {
   const outProbe = await probe(OUTPUT_MP4);
   console.log('[step3] ffmpeg probe of output.mp4:\n' + outProbe);
 
-  // Assert the output covers (about) the full requested span — i.e. the surplus
-  // tail did NOT truncate the video. Parse "Duration: HH:MM:SS.ss" from the probe.
   const durMatch = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(outProbe);
   if (durMatch) {
     const outDur = Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3]);
     const expected = renderedTo - SS;
     console.log(`[step3] output duration=${outDur.toFixed(2)}s expected≈${expected.toFixed(2)}s`);
-    // Allow 1s slack (container rounding / audio padding).
     if (outDur < expected - 1) {
       throw new Error(
         `output truncated: ${outDur.toFixed(2)}s < expected ${expected.toFixed(2)}s — ` +
@@ -640,7 +549,6 @@ async function main() {
     }
   }
 
-  // Step 4: extract sample frames across the rendered span, incl. the very tail.
   console.log('[step4] extracting sample frames');
   const span = renderedTo - SS;
   const SAMPLE_TIMES = [0.05, 0.25, 0.5, 0.75, 0.97]
@@ -672,7 +580,6 @@ async function main() {
     console.log(`[step4] frame_${t}.png: ${size} bytes`);
   }
 
-  // Final structured summary for the report.
   const summary = {
     videoId: VIDEO_ID,
     commentCount: comments.length,

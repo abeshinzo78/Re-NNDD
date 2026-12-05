@@ -2,7 +2,6 @@ import { describe, expect, test } from 'vitest';
 
 import { buildNiconiOptions, computeTotalFrames, runFrameLoop, type FrameSink } from './core';
 
-/** timeline と drawCanvas を持つ最小の nico スタブ。 */
 function fakeNico(timeline: Record<number, unknown[]>) {
   const drawn: number[] = [];
   const nico = {
@@ -15,10 +14,6 @@ function fakeNico(timeline: Record<number, unknown[]>) {
   return { nico, drawn };
 }
 
-/**
- * 記録用 sink。`closeAt` を渡すと、その通算フレーム index で `false` を返して
- * 「ffmpeg が stdin を閉じた (= 必要分を読み終えた)」状況を再現する。
- */
 const recordingSink = (closeAt = Infinity) => {
   const calls: Array<{ kind: 'frame' | 'empty'; index: number }> = [];
   let n = 0;
@@ -42,8 +37,8 @@ const recordingSink = (closeAt = Infinity) => {
 describe('computeTotalFrames', () => {
   test('convert 式 ceil(to - ss) * fps', () => {
     expect(computeTotalFrames(30, 10)).toBe(300);
-    expect(computeTotalFrames(30, 10.2)).toBe(330); // ceil(10.2)=11
-    expect(computeTotalFrames(30, 10, 2)).toBe(240); // ceil(8)=8
+    expect(computeTotalFrames(30, 10.2)).toBe(330);
+    expect(computeTotalFrames(30, 10, 2)).toBe(240);
     expect(computeTotalFrames(30, 100, 0, 5)).toBe(150);
   });
 
@@ -54,7 +49,7 @@ describe('computeTotalFrames', () => {
 
 describe('runFrameLoop', () => {
   test('vpos = ceil(i * 100 / fps) + offset (convert と一致), 空フレームは描画しない', async () => {
-    const { nico, drawn } = fakeNico({}); // timeline 空 → 全フレーム empty
+    const { nico, drawn } = fakeNico({});
     const { sink, calls } = recordingSink();
     let pngCount = 0;
     const total = await runFrameLoop({
@@ -71,11 +66,10 @@ describe('runFrameLoop', () => {
     expect(calls.map((c) => c.kind)).toEqual(Array(10).fill('empty'));
     expect(calls.map((c) => c.index)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(drawn).toEqual([]);
-    expect(pngCount).toBe(0); // 空フレームでは toPng を呼ばない
+    expect(pngCount).toBe(0);
   });
 
   test('コメントが存在する vpos のみ drawCanvas + frame、それ以外は empty', async () => {
-    // fps=10 → 第0秒の vpos は i*10。コメントを vpos 20 と 50 に置く。
     const { nico, drawn } = fakeNico({ 20: [{}], 50: [{}] });
     const { sink, calls } = recordingSink();
     let pngCount = 0;
@@ -92,11 +86,10 @@ describe('runFrameLoop', () => {
     expect(drawn).toEqual([20, 50]);
     const frameIdx = calls.filter((c) => c.kind === 'frame').map((c) => c.index);
     expect(frameIdx).toEqual([2, 5]);
-    expect(pngCount).toBe(2); // 描画フレームだけ PNG 化
+    expect(pngCount).toBe(2);
   });
 
   test('offset は 1 秒ごとに 100 進む', async () => {
-    // fps=2, duration=2s → 4 フレーム。vpos = 0,50,100,150。
     const { nico, drawn } = fakeNico({ 0: [{}], 50: [{}], 100: [{}], 150: [{}] });
     const { sink } = recordingSink();
     await runFrameLoop({
@@ -110,7 +103,6 @@ describe('runFrameLoop', () => {
   });
 
   test('ssSec / toSec が初期 offset と総フレーム数を決める', async () => {
-    // ss=1, to=2, fps=2 → 2 フレーム、offset=100 → vpos 100,150。
     const { nico, drawn } = fakeNico({ 100: [{}], 150: [{}] });
     const { sink } = recordingSink();
     const total = await runFrameLoop({
@@ -151,18 +143,15 @@ describe('runFrameLoop', () => {
   });
 
   test('sink が false を返したら (ffmpeg が stdin を閉じた) 送出を止める', async () => {
-    // 末尾の余剰フレーム再現: 10 フレーム要求のうち 6 枚目で sink が閉じる。
-    // 余剰分は送らずに止まり、生成数は閉じる直前まで (= 5)。
-    const { nico } = fakeNico({}); // 全 empty
+    const { nico } = fakeNico({});
     const { sink, calls } = recordingSink(5);
     const total = await runFrameLoop({
       nico: nico as never,
       toPng: async () => new Uint8Array(),
       fps: 10,
-      durationSec: 1, // 要求 10 フレーム
+      durationSec: 1,
       sink,
     });
-    // 5 枚受理 → 6 枚目で false → 即停止。残り 4 枚は送らない。
     expect(calls.length).toBe(5);
     expect(total).toBe(5);
   });

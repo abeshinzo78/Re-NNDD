@@ -1,11 +1,3 @@
-//! コンテンツツリー (`nvapi GET /v2/videos/{id}/contents-tree`) — 親作品と子作品。
-//!
-//! 公式 Android アプリ (9.19.0) の dex にある経路 (`/v2/videos/%s/contents-tree`)。
-//! 応答 (2026-11 実測): `{ data: { parents: [video…], children: [video…] } }`。
-//! 各要素は検索・ランキングと同じ `essential` 形の動画で、子作品は新しい順に最大
-//! 15 件 (ページング用のパラメータは効かない)。削除済みの動画は空配列で 200。
-//! ログイン不要。
-
 use serde::Serialize;
 use serde_json::Value;
 
@@ -29,7 +21,6 @@ pub struct TreeVideo {
     pub comment_count: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_name: Option<String>,
-    /// センシティブとしてぼかし表示を求められている (`requireSensitiveMasking`)。
     #[serde(default)]
     pub require_sensitive_masking: bool,
 }
@@ -53,7 +44,6 @@ fn parse_video(node: &Value) -> Option<TreeVideo> {
     let id = non_empty(node, "/id")?;
     Some(TreeVideo {
         title: non_empty(node, "/title").unwrap_or_else(|| id.clone()),
-        // 署名付きで失効しうる nHdUrl などより、素の URL を優先する。
         thumbnail_url: [
             "/thumbnail/listingUrl",
             "/thumbnail/url",
@@ -81,7 +71,6 @@ fn parse_list(data: &Value, key: &str) -> Vec<TreeVideo> {
         .unwrap_or_default()
 }
 
-/// `GET /v2/videos/{id}/contents-tree` の本文を読む。
 pub fn parse_contents_tree(body: &[u8]) -> Result<ContentsTree, ApiError> {
     let data = nvapi::parse_data("contents-tree", body)?;
     Ok(ContentsTree {
@@ -97,7 +86,6 @@ pub struct ContentsTreeClient {
 }
 
 impl ContentsTreeClient {
-    /// `cookie` はログイン中なら `user_session=…` (センシティブ表示の設定が効く)。
     pub fn new(cookie: Option<String>) -> Result<Self, ApiError> {
         Self::with_base(nvapi::NVAPI_BASE, cookie)
     }
@@ -135,7 +123,6 @@ impl ContentsTreeClient {
 mod tests {
     use super::*;
 
-    // 2026-11 の実応答 (sm32302688) を 1 件に縮めたもの。
     const TREE: &str = r#"{"meta":{"status":200},"data":{"parents":[{"type":"essential","id":"sm32300945","contentType":"long","title":"PS4版DQ11RTA 12:35:00 part1","registeredAt":"2017-11-21T06:48:11+09:00","count":{"view":4320,"comment":8,"mylist":20,"like":1},"thumbnail":{"url":"https://nicovideo.cdn.nimg.jp/thumbnails/32300945/32300945","middleUrl":"https://nicovideo.cdn.nimg.jp/thumbnails/32300945/32300945.M","listingUrl":"https://nicovideo.cdn.nimg.jp/thumbnails/32300945/32300945.M","nHdUrl":"https://img.cdn.nimg.jp/s/nicovideo/thumbnails/32300945/32300945.original/r640x360l?key=x"},"duration":1843,"owner":{"ownerType":"user","type":"user","id":"26655449","name":"dice"},"requireSensitiveMasking":false},{"title":"id の無い要素は捨てる"}],"children":[]}}"#;
 
     #[test]

@@ -1,6 +1,3 @@
-//! Integration tests for `library/schema` against an on-disk SQLite file.
-//! Mirrors `docs/test-lists/phase-1-0-schema.md`.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use nndd_next_lib::library::schema::{run_migrations, MIGRATIONS};
@@ -53,7 +50,6 @@ fn fts_trigger_indexes_inserted_comments() {
     )
     .expect("insert comment");
 
-    // FTS5 trigram tokenizer requires queries ≥ 3 characters.
     let hits: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM comments_fts WHERE comments_fts MATCH '弾幕薄'",

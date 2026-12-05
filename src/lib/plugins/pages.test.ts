@@ -15,7 +15,7 @@ describe('plugin pages registry', () => {
     const render = () => undefined;
     reg.addPage('p.a', '/dashboard', render);
     expect(reg.pluginPage('p.a', 'dashboard')).toBe(render);
-    expect(reg.pluginPage('p.a', '/dashboard')).toBe(render); // leading slash 許容
+    expect(reg.pluginPage('p.a', '/dashboard')).toBe(render);
   });
 
   it('different plugins have isolated namespaces', () => {

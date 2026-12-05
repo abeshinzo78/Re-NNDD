@@ -1,27 +1,13 @@
-//! チャンネルの投稿動画一覧。
-//!
-//! 以前使っていた `nvapi /v1/channels/{id}/videos` は 2026 年時点で 404 / 403
-//! を返し使えない。チャンネルの動画一覧に JSON API は無く、ch.nicovideo.jp の
-//! 一覧ページ (サーバー描画の HTML) を読む (NNDD-RE と同じ方針)。
-//!
-//! 1 ページ 20 件固定。並び替えは `sort` (f=投稿日時, v=再生数, r=コメント数,
-//! m=マイリスト数, n=コメント日時, l=再生時間) と `order` (d=降順, a=昇順)。
-//! `ch{数値}` の URL はチャンネル独自の名前 (`/chiifuyo/video` など) へ
-//! リダイレクトされるが、reqwest はそのまま追う。
-
 use std::sync::OnceLock;
 
 use regex::Regex;
 
 use crate::api::video::html_unescape;
 
-/// 一覧ページ 1 枚分。
 #[derive(Debug, Clone, Default)]
 pub struct ChannelVideosPage {
-    /// 一覧の総件数 (`<var>N</var>件`)。読めなければ 0。
     pub total_count: i64,
     pub items: Vec<ChannelVideo>,
-    /// チャンネル名 (`og:site_name`)。
     pub channel_name: Option<String>,
 }
 
@@ -34,12 +20,9 @@ pub struct ChannelVideo {
     pub view_counter: Option<i64>,
     pub comment_counter: Option<i64>,
     pub mylist_counter: Option<i64>,
-    /// 投稿日時 (RFC 3339、JST)。
     pub start_time: Option<String>,
 }
 
-/// フロントの並び替えキー (`fetch_user_videos` の `sort_key` / `sort_order`) を
-/// ch.nicovideo.jp の `sort` / `order` に読み替える。知らないキーは投稿日時。
 pub fn channel_sort_params(sort_key: &str, sort_order: &str) -> (&'static str, &'static str) {
     let sort = match sort_key {
         "viewCount" => "v",
@@ -57,7 +40,6 @@ pub fn channel_sort_params(sort_key: &str, sort_order: &str) -> (&'static str, &
     (sort, order)
 }
 
-/// 一覧ページの URL。`channel_id` は数値 (`2650183`)、`ch` 付き、どちらでもよい。
 pub fn channel_videos_url(
     base: &str,
     channel_id: &str,
@@ -82,9 +64,6 @@ pub fn channel_videos_url(
 macro_rules! static_regex {
     ($name:ident, $pattern:expr) => {
         fn $name() -> &'static Regex {
-            // The pattern is a compile-time constant — `Regex::new` cannot
-            // fail here. The targeted allow keeps the workspace `expect_used`
-            // deny active for genuine production code paths.
             #[allow(clippy::expect_used)]
             fn build() -> Regex {
                 Regex::new($pattern).expect("static regex compiles")
@@ -122,7 +101,6 @@ fn parse_number(raw: &str) -> Option<i64> {
     raw.replace(',', "").parse().ok()
 }
 
-/// `23:40` / `1:02:03` を秒に。
 fn parse_length(raw: &str) -> Option<i64> {
     let mut total = 0i64;
     for part in raw.split(':') {
@@ -141,8 +119,6 @@ fn clean_text(raw: &str) -> String {
         .into_owned()
 }
 
-/// 一覧ページの HTML を読む。動画が 1 件も読めなくてもエラーにはしない
-/// (呼び出し側が総件数と合わせて判断する)。
 pub fn parse_channel_videos_html(html: &str) -> ChannelVideosPage {
     let mut items = Vec::new();
     for cap in item_regex().captures_iter(html) {
@@ -242,7 +218,6 @@ mod tests {
             first.start_time.as_deref(),
             Some("2026-10-31T00:30:00+09:00")
         );
-        // 新しい順に並んでいる。
         assert!(page.items.iter().all(|v| v.content_id.starts_with("so")));
     }
 

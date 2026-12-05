@@ -54,7 +54,6 @@ export type PlayerComment = {
   score?: number;
 };
 
-/** シリーズ内の前後の動画。 */
 export type SeriesVideoRef = {
   id: string;
   title: string;
@@ -89,17 +88,11 @@ export type PlaybackPayload = {
   accessRightKey: string;
   videoId: string;
   isShort: boolean;
-  /** watch 取得時の actionTrackId。再生開始時の視聴記録に使う。 */
   actionTrackId?: string;
-  /** ゲストとして取得したデータか。 */
   isGuest?: boolean;
-  /** セッション Cookie はあるのにゲスト扱いだった (= 期限切れの疑い)。 */
   sessionExpired?: boolean;
   genre?: WatchGenre;
-  /** シーンサムネイル (ストーリーボード) を出せるか。ログイン中だけ true。 */
   storyboardAvailable?: boolean;
-  /** ニコニコ側の「続きから再生」の位置 (秒)。プレミアム会員以外は入らない。 */
   initialPlaybackSec?: number;
-  /** 視聴データの okReason (`PURELY` = 通常視聴)。 */
   okReason?: string;
 };

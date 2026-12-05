@@ -104,7 +104,6 @@ describe('buildLibraryQuery', () => {
       q: 'ミク',
       tags: ['VOCALOID', '初音ミク'],
       uploaderId: '1234',
-      // 投稿者を指定したら種別も必ず送る (空文字 = 種別不明グループ)
       uploaderType: '',
       resolution: '1280x720',
       isShort: true,
@@ -134,7 +133,6 @@ describe('buildLibraryQuery', () => {
   });
 
   it('UI に出す並び順は query.rs の ALLOWED_SORT の部分集合', () => {
-    // query.rs 側 ALLOWED_SORT (is_short は UI 非表示)
     const allowed = [
       'title',
       'downloaded_at',
@@ -345,7 +343,6 @@ describe('checkSmartPlaylistSave', () => {
   it('キーワードかタグが要る (投稿者だけでは保存させない)', () => {
     expect(checkSmartPlaylistSave(state({ q: 'ミク' })).canSave).toBe(true);
     expect(checkSmartPlaylistSave(state({ tags: ['東方'] })).canSave).toBe(true);
-    // Snapshot Search は q 必須で、投稿者 ID からは q を組み立てられない
     expect(checkSmartPlaylistSave(state({ uploaderId: '1234' })).canSave).toBe(false);
     expect(checkSmartPlaylistSave(DEFAULT_LIBRARY_FILTER).canSave).toBe(false);
   });
@@ -358,23 +355,18 @@ describe('checkSmartPlaylistSave', () => {
   });
 
   it('最長 0 分は保存されないので落ちる条件に挙げる', () => {
-    // normalizeFilter は 0 を「未指定」として捨てるため、黙って全再生時間が
-    // 対象になってしまう (ローカルでは duration_sec <= 0 の絞り込み)。
     const { dropped } = checkSmartPlaylistSave(
       state({ q: 'ミク', maxMinutes: '0', sortBy: 'view_count' }),
     );
     expect(dropped).toEqual(['最長 0 分']);
-    // 最短 0 分はローカルでも条件として無意味なので警告しない。
     expect(
       checkSmartPlaylistSave(state({ q: 'ミク', minMinutes: '0', sortBy: 'view_count' })).dropped,
     ).toEqual([]);
   });
 
   it('キーワードの対象範囲が変わる点を注意書きにする', () => {
-    // ローカルはタイトル/タグ/保存コメント、オンラインはタイトル/タグのみ。
     const { notes } = checkSmartPlaylistSave(state({ q: 'ミク', sortBy: 'view_count' }));
     expect(notes).toEqual(['キーワードの対象はタイトルとタグのみ (保存コメントは対象外)']);
-    // キーワード無し (タグのみ) なら注意書きは要らない。
     expect(checkSmartPlaylistSave(state({ tags: ['東方'], sortBy: 'view_count' })).notes).toEqual(
       [],
     );
@@ -385,7 +377,6 @@ describe('checkSmartPlaylistSave', () => {
       state({ tags: ['東方'], uploaderId: '123', uploaderType: '', sortBy: 'view_count' }),
     );
     expect(notes).toEqual(['投稿者の種別が不明のため、ユーザー ID (userId) として検索します']);
-    // 種別が分かっていれば注意書きは出ない。
     for (const uploaderType of ['user', 'channel']) {
       expect(
         checkSmartPlaylistSave(
@@ -393,7 +384,6 @@ describe('checkSmartPlaylistSave', () => {
         ).notes,
       ).toEqual([]);
     }
-    // 投稿者未指定なら関係ない。
     expect(checkSmartPlaylistSave(state({ tags: ['東方'], sortBy: 'view_count' })).notes).toEqual(
       [],
     );
@@ -410,8 +400,6 @@ describe('checkSmartPlaylistSave', () => {
   });
 
   it('種別不明の投稿者は空文字を送る (Rust 側で uploader_type IS NULL になる)', () => {
-    // 一覧が種別ごとに束ねている以上、種別不明の行を選んだ時に他の名前空間の
-    // 動画まで出てはいけない。
     const q = buildLibraryQuery(state({ uploaderId: '123', uploaderType: '' }));
     expect(q.uploaderId).toBe('123');
     expect(q.uploaderType).toBe('');
@@ -509,11 +497,10 @@ describe('ページャ表示', () => {
   });
 
   it('件数が減ったら最終ページへ丸める', () => {
-    // 100 件 / 48 = 3 ページ (0,1,2) なので末尾は 2
     expect(clampPage(state({ page: 5, pageSize: 48 }), 100).page).toBe(2);
     expect(clampPage(state({ page: 0, pageSize: 48 }), 0).page).toBe(0);
     const s = state({ page: 1, pageSize: 48 });
-    expect(clampPage(s, 100)).toBe(s); // 範囲内なら同一参照
+    expect(clampPage(s, 100)).toBe(s);
   });
 });
 

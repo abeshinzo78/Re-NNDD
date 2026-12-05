@@ -25,9 +25,6 @@
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   let tagsList = $derived(hit.tags ? hit.tags.split(/\s+/).filter(Boolean) : []);
-  // プラグインが addAction で寄与したメニュー項目。appliesTo は third-party
-  // コードなので **必ず try/catch** で囲む — throw が derived 評価を貫いて
-  // カード全体のレンダリングを壊さないようにする (Codex review r3297535047)。
   let pluginActionsForHit = $derived(
     pluginItemActions().filter((a) => {
       if (!a.appliesTo) return true;
@@ -342,8 +339,6 @@
     gap: 4px;
   }
   .dl-icon-btn {
-    /* サムネ右上に重なる DL ボタン。テーマ追従の success カラーで
-       (classic の白背景上では緑薄色になり違和感を低減)。 */
     background: var(--theme-success-bg);
     color: var(--theme-success-text);
     border: 1px solid var(--theme-success-border);
@@ -362,10 +357,6 @@
     cursor: wait;
   }
   .menu-btn {
-    /* サムネ右上に重なる NG メニューボタン。サムネが暗い前提だった
-       rgba(0,0,0,0.4) + text-soft (classic では #444) では classic で
-       「黒寄り背景 + 黒寄り文字」となり ⋯ が判読不能。サーフェス系
-       トークンに切替えて、テーマに応じて適切なコントラストを取る。 */
     background: var(--theme-surface-2);
     color: var(--theme-text-soft);
     border: 1px solid var(--theme-border-strong);

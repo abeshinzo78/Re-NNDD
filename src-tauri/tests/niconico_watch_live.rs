@@ -1,18 +1,3 @@
-//! 視聴まわり (nvapi v4 → HLS → AES 鍵 → セグメント、lazy、コメント) を本物の
-//! niconico に対して通す。
-//!
-//! niconico は 2026 年に watch を nvapi v4 へ移し、watch ページの埋め込みも
-//! `$watchV4` 形になった。ユニットテストは保存した応答で形を見るだけなので、
-//! 「今の niconico で実際に再生まで届くか」はここで確かめる。
-//!
-//! ログイン経路を見るには `user_session` が要る。資格情報をリポジトリに
-//! 置かないため環境変数から受け取り、未設定ならログイン系のテストはスキップする。
-//!
-//! ```sh
-//! NNDD_TEST_COOKIE='user_session=user_session_...' \
-//!   cargo test --test niconico_watch_live -- --ignored --nocapture --test-threads=1
-//! ```
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
@@ -25,7 +10,6 @@ use nndd_next_lib::error::ApiError;
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
-/// シリーズに入っている動画 (AI実況シリーズの第 1 話)。
 const SERIES_VIDEO: &str = "sm41984256";
 
 fn logged_in_session() -> Option<Arc<SessionStore>> {
@@ -38,8 +22,6 @@ fn logged_in_session() -> Option<Arc<SessionStore>> {
     Some(Arc::new(store))
 }
 
-/// master → 最初の media playlist → AES 鍵 → 最初のセグメントまで取る。
-/// 戻り値は (variant 数, 鍵の長さ, セグメントの長さ)。
 async fn walk_hls(master_url: &str, session: &SessionStore) -> (usize, usize, usize) {
     let http = reqwest::Client::builder().user_agent(UA).build().unwrap();
     let cookie = session
@@ -134,8 +116,6 @@ async fn guest_can_play_through_v4_preissued_hls() {
 #[tokio::test]
 #[ignore = "外部ネットワーク (nicovideo.jp) が要る"]
 async fn guest_access_rights_fallback_works_without_preissued_hls() {
-    // HTML 埋め込み経路 (v4 API が使えない時) を通す: 事前発行が無いので
-    // access-rights を watchTrackId で叩き、Cookie は付けない。
     use nndd_next_lib::api::video::WatchApi;
     let session = Arc::new(SessionStore::empty());
     let client = NiconicoWatchClient::new(Arc::clone(&session)).unwrap();
@@ -183,9 +163,6 @@ async fn logged_in_playback_lazy_series_and_comments() {
 #[tokio::test]
 #[ignore = "外部ネットワーク + NNDD_TEST_COOKIE が要る"]
 async fn expired_session_falls_back_to_guest_keys_without_breaking_playback() {
-    // 失効した user_session を持っていても v4 はゲスト扱いで 200 を返す。
-    // その鍵に user_session を付けると access-rights が 400 になるので、
-    // ゲスト判定が効いていることを確かめる。
     let session = Arc::new(SessionStore::empty());
     session.set(
         "user_session_1_0000000000000000000000000000000000000000000000000000000000000000".into(),
@@ -193,7 +170,6 @@ async fn expired_session_falls_back_to_guest_keys_without_breaking_playback() {
     let client = NiconicoWatchClient::new(Arc::clone(&session)).unwrap();
     let mut page = client.fetch_watch_data("sm9").await.expect("watch v4");
     assert!(page.is_guest, "invalid sessions come back as guest data");
-    // 事前発行を使わず access-rights 経路を通す。
     page.preissued_hls = None;
     play_through("expired session", &page, &client, &session).await;
 }

@@ -1,16 +1,3 @@
-//! アプリ内のブラウザ (WebView) で niconico にログインし、`user_session` を受け取る。
-//!
-//! niconico のログインは 2026 年に Cloudflare Turnstile 付きの SPA
-//! (`account.nicovideo.jp/spa/login/…` → `api.id.nicovideo.jp`) へ移り、
-//! メールアドレスとパスワードを POST するだけのログインはできなくなった
-//! (`account.nicovideo.jp/api/v1/login` は 404)。そこで本物のログインページを
-//! 別ウィンドウで開き、ログインが済んで WebView の Cookie に `user_session`
-//! が入ったら取り出して保存する。二段階認証や外部アカウントでのログインも
-//! そのページ上でそのまま行える。
-//!
-//! このウィンドウが読み込むのは外部 (remote) のページで、capability も付けて
-//! いないので、Tauri の ACL によりアプリのコマンドは一切呼べない。
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,20 +11,15 @@ use crate::library::db::LibraryHandle;
 
 const LABEL: &str = "niconico-login";
 const LOGIN_URL: &str = "https://account.nicovideo.jp/login?site=niconico&next_url=%2F";
-/// `user_session` は `.nicovideo.jp` に付くので、この URL の Cookie を見ればよい。
 const COOKIE_URL: &str = "https://www.nicovideo.jp/";
 const POLL_INTERVAL: Duration = Duration::from_millis(800);
-/// 放置されたウィンドウを待ち続けない。
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LoginWindowResult {
-    /// ログインできた。`account` は確認できた時だけ入る。
     Success { account: Option<AccountInfo> },
-    /// ログインせずにウィンドウが閉じられた。
     Canceled,
-    /// 時間切れ (ウィンドウは閉じた)。
     TimedOut,
 }
 
@@ -46,7 +28,6 @@ fn parse_url(raw: &str) -> Result<tauri::Url> {
         .map_err(|e| AppError::Other(format!("invalid url {raw}: {e}")))
 }
 
-/// WebView の Cookie から有効そうな `user_session` を探す。
 fn read_user_session(window: &tauri::WebviewWindow) -> Option<String> {
     let url = parse_url(COOKIE_URL).ok()?;
     let cookies = match window.cookies_for_url(url) {
@@ -62,9 +43,6 @@ fn read_user_session(window: &tauri::WebviewWindow) -> Option<String> {
         .map(|c| c.value().to_string())
 }
 
-/// 前回のログインで残ったセッション Cookie を WebView から消す。残っていると
-/// フォームが出ずに、そのまま古い (別アカウントかもしれない) セッションで
-/// 閉じてしまう。サーバー側のセッションには触れない (ログアウトはしない)。
 fn forget_session_cookies(window: &tauri::WebviewWindow) {
     let Ok(url) = parse_url(COOKIE_URL) else {
         return;
@@ -81,10 +59,6 @@ fn forget_session_cookies(window: &tauri::WebviewWindow) {
     }
 }
 
-/// niconico のログインページを別ウィンドウで開き、ログインが済むまで待つ。
-///
-/// 成功すると `user_session` を保存してウィンドウを閉じる。ウィンドウが
-/// 閉じられたら `Canceled`。
 #[tauri::command]
 pub async fn open_login_window(
     app: tauri::AppHandle,
@@ -105,7 +79,6 @@ pub async fn open_login_window(
             .min_inner_size(400.0, 560.0)
             .center()
             .focused(true)
-            // 素の http や独自スキームへは遷移させない。
             .on_navigation(|url| matches!(url.scheme(), "https" | "about"))
             .build()
             .map_err(|e| {
@@ -132,12 +105,10 @@ pub async fn open_login_window(
             continue;
         };
 
-        // ログイン途中の一時的な Cookie を拾わないよう、実際に通るか確かめる。
         let probe = SessionStore::empty();
         probe.set(value.clone());
         let account = match fetch_account_state(&probe).await {
             AccountState::Valid { account } => Some(account),
-            // 通信エラーで確かめられなかった。Cookie はあるので保存はする。
             AccountState::Unknown { message } => {
                 tracing::warn!(%message, "could not verify the new session; saving it anyway");
                 None

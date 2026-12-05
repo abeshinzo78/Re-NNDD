@@ -1,24 +1,10 @@
 <script lang="ts">
-  // SearchHitCard を使っていない動画カード (ranking / library / history / user
-  // ページ等) で、プラグインの `ctx.items.addAction()` を活かすための共通ボタン。
-  //
-  // 既存の SearchHit ベース handler を最大限再利用するため、引数は SearchHit
-  // と互換のあるサブセット (`contentId`, `title`, ...) を受け取る。型を緩い
-  // VideoLike にしておけば、各ルートが自由に渡せる。
-  //
-  // appliesTo() が plugin-supplied なので必ず try/catch で囲む — render
-  // 中の throw でカードが壊れない設計 (SearchHitCard と同じ防御方針)。
-
   import { pluginItemActions } from '$lib/plugins/registry';
   import { showToast } from '$lib/toastStore.svelte';
   import type { PluginItemAction } from '$lib/plugins/types';
 
-  /** 各ルートのカード行が渡す動画情報の最小公倍数。
-   *  最低限 contentId / title はある前提だが、プラグイン handler は他フィールド
-   *  にもアクセスできるよう生オブジェクトをそのまま渡す。 */
   export type VideoLike = {
     contentId?: string | null;
-    /** ローカルライブラリ等で `videoId` 名で持ってるケースに対応。 */
     videoId?: string | null;
     title?: string | null;
     thumbnailUrl?: string | null;
@@ -29,16 +15,10 @@
 
   type Props = {
     video: VideoLike;
-    /** ⋯ ボタンを非表示にして「プラグインアクション 0 件のとき何も出さない」場合に
-     *  true を渡す。各ページが NG メニュー等を別途持っているときに重複を避けるため
-     *  にも使える (今回は ⋯ ボタンを単独で出す)。 */
     compact?: boolean;
   };
   let { video, compact = false }: Props = $props();
 
-  // VideoLike → SearchHit 互換オブジェクト。pluginItemActions の handler は
-  // SearchHit 形を期待しているケースが多い (docs/plugins.md のサンプルが
-  // そう書いてある) ので、`contentId` を確実に埋める。
   let hitLike = $derived.by(() => ({
     ...video,
     contentId: video.contentId ?? video.videoId ?? null,
@@ -76,10 +56,6 @@
     menuOpen = false;
   }
 
-  // ranking / library 等で 100 件以上のカードが並ぶページでは、各カードが
-  // 常時 document mousedown を listen していると、クリックごとに全件分の
-  // handler が走って性能劣化する (Codex r3298977877)。
-  // メニューが open のときだけ listener を貼り、close 時に外す。
   $effect(() => {
     if (!menuOpen) return;
     document.addEventListener('mousedown', onDocClick);
@@ -111,8 +87,6 @@
 {/if}
 
 <style>
-  /* プラグインアクション 0 件のとき DOM ごと出ないので、style だけ書いておけば
-     プラグイン無効時のレイアウト影響はゼロ。 */
   .wrap {
     position: relative;
     display: inline-block;

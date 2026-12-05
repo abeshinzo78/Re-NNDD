@@ -1,34 +1,3 @@
-//! Niconico watch data + HLS access rights client.
-//!
-//! niconico の視聴ページは 2026 年に nvapi v4 へ移行した。Web プレイヤーと
-//! 同じ流れで取得する:
-//!
-//! 1. `POST nvapi.nicovideo.jp/v4/watch/{id}` — 動画・タグ・メディア・コメント
-//!    資格情報を返す。**副作用なし** (視聴履歴・再生数に触れない)。`media.hls`
-//!    に視聴できる画質を全部含む HLS セッションが事前発行され、同じ応答で
-//!    `domand_bid` Cookie も発行される。master と AES 鍵はこの Cookie が無いと
-//!    403 になる (実測)。`X-Frontend-*` と `X-Request-With` が無いと 400。
-//! 2. `POST /v4/watch/lazy/{id}` — 投稿者・シリーズ。`noSideEffect: true` を
-//!    付けないと視聴が記録されてしまうので必ず付ける。鍵 (`lazy.authKey`) は
-//!    数分で失効し、失効時は `400 KEY_EXPIRED`。
-//! 3. `POST /v4/watch/{id}/side-effect` — 視聴履歴・再生数への記録。Web
-//!    プレイヤーは再生開始時に呼ぶ。明示的に呼んだ時だけ記録される。
-//! 4. 事前発行が無い時だけ `POST /v1/watch/{id}/access-rights/hls`。
-//!
-//! watch ページ HTML の `<meta name="server-response">` も `$watchV4` 形に
-//! 変わった (投稿者・シリーズ・事前発行 HLS は入らない)。v4 API が使えない時の
-//! フォールバックとして読み、旧 (v3) 形の埋め込みも引き続き解釈する。
-//!
-//! ゲストで得たデータ (`viewer` が null) の `accessRightKey` を `user_session`
-//! 付きで access-rights に出すと `400 INVALID_PARAMETER` になる。セッションが
-//! 失効していても v4 はゲスト扱いで 200 を返すので、ゲストかどうかは送った
-//! Cookie ではなく応答の `viewer` で判断する。access-rights の `actionTrackId`
-//! には `client.watchTrackId` を使う (v4 では送った actionTrackId がそのまま
-//! 入り、HTML 埋め込みのゲスト鍵もこの値でしか通らない)。
-//!
-//! Reference shapes: `abeshinzo78/NicoCommentDL`, `kongyo2/niconicojs`,
-//! `NNDD-Rebuild/NNDD-RE`, and live probing with a real session.
-
 use async_trait::async_trait;
 use rand::Rng;
 use regex::Regex;
@@ -42,28 +11,17 @@ use crate::api::storyboard::{Storyboard, StoryboardAccess};
 use crate::error::ApiError;
 
 const WATCH_URL_BASE: &str = "https://www.nicovideo.jp/watch/";
-/// access-rights (`{NVAPI_BASE}/v1/watch/`) と v4 watch 系の base。
 const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
-/// v4 watch 系は `X-Request-With` にこの origin を要求する。
 const NICOVIDEO_ORIGIN: &str = "https://www.nicovideo.jp";
-/// Niconico browser frontend signature. Required on /access-rights/hls and
-/// nv-comment requests; constant per `niconico.js`.
 const FRONTEND_ID: &str = "6";
 const FRONTEND_VERSION: &str = "0";
-/// Niconico's watch page is mildly UA-sniffy. A modern Chrome string keeps
-/// it serving the React app instead of a fallback page.
 const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
-/// 応答が返らないまま固まるのを防ぐ。watch 系は数百 ms で返るので十分長い。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// 事前発行 HLS の期限がこれ未満しか残っていなければ使わずに取り直す。
 const PREISSUED_MIN_REMAINING_SECS: i64 = 120;
 
 fn meta_regex() -> &'static Regex {
-    // The pattern is a compile-time constant — `Regex::new` cannot fail
-    // here. The targeted allow keeps the workspace `expect_used` deny
-    // active for genuine production code paths.
     #[allow(clippy::expect_used)]
     fn build() -> Regex {
         Regex::new(r#"<meta name="server-response" content="([^"]*)""#)
@@ -81,11 +39,7 @@ pub fn html_unescape(s: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&");
-    // Decode numeric character references: &#NN; (decimal) and &#xNN; (hex)
     fn numref_regex() -> &'static Regex {
-        // The pattern is a compile-time constant — `Regex::new` cannot fail
-        // here. The targeted allow keeps the workspace `expect_used` deny
-        // active for genuine production code paths.
         #[allow(clippy::expect_used)]
         fn build() -> Regex {
             Regex::new(r"&#(x?[0-9a-fA-F]+);").expect("static regex compiles")
@@ -97,10 +51,6 @@ pub fn html_unescape(s: &str) -> String {
     let mut result = String::with_capacity(intermediate.len());
     let mut last = 0;
     for cap in re.captures_iter(&intermediate) {
-        // `captures_iter` only yields successful matches, so group 0 (the
-        // whole match) and group 1 (the mandatory `(x?[0-9a-fA-F]+)`) are
-        // always present. Use `let-else` instead of `unwrap` to satisfy
-        // the workspace `unwrap_used` deny.
         let Some(m) = cap.get(0) else { continue };
         let Some(num_match) = cap.get(1) else {
             continue;
@@ -150,39 +100,26 @@ pub struct WatchPageData {
     pub nv_comment: Option<NvCommentSetup>,
     pub watch_track_id: Option<String>,
     pub series: Option<SeriesInfo>,
-    /// データをゲストとして得たか (`viewer` が null)。access-rights へ
-    /// `user_session` を付けると 400 になるので、付けるかどうかをこれで決める。
     #[serde(default)]
     pub is_guest: bool,
-    /// v4 が事前発行した HLS セッション (`media.hls`)。HTML 埋め込みには無い。
     #[serde(default)]
     pub preissued_hls: Option<HlsAccessRights>,
-    /// lazy API (投稿者・シリーズ) の鍵 (`lazy.authKey`)。数分で失効する。
     #[serde(default)]
     pub lazy_key: Option<String>,
-    /// 動画のジャンル。未設定 (`isNotSet`) なら `None`。
     #[serde(default)]
     pub genre: Option<WatchGenre>,
-    /// `PURELY` (通常視聴) / `PAYMENT_PREVIEW_SUPPORTED` (有料のプレビューのみ) など。
     #[serde(default)]
     pub ok_reason: Option<String>,
     #[serde(default)]
     pub viewer: Option<WatchViewer>,
-    /// 視聴制限の手掛かり。再生できない時の説明文を組み立てるのに使う。
     #[serde(default)]
     pub access: WatchAccess,
-    /// シークバーのシーンサムネイル (ストーリーボード) を出せるか
-    /// (v4 `media.isStoryboardAvailable`)。ログイン中の視聴データでだけ true になる
-    /// (ゲストの鍵では `access-rights/storyboard` が 400 — 実測)。
     #[serde(default)]
     pub is_storyboard_available: bool,
-    /// ニコニコ側の「続きから再生」(`player.initialPlayback`)。プレミアム会員以外は
-    /// `positionSec` が null で返る (実測)。
     #[serde(default)]
     pub initial_playback: Option<InitialPlayback>,
 }
 
-/// `player.initialPlayback`。`kind` は `resume` (続きから) / `from` (開始位置の指定) など。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitialPlayback {
@@ -193,7 +130,6 @@ pub struct InitialPlayback {
 }
 
 impl InitialPlayback {
-    /// 「続きから再生」の位置 (秒)。位置が無い・0 以下なら `None`。
     pub fn resume_position(&self) -> Option<f64> {
         if self.kind != "resume" {
             return None;
@@ -215,18 +151,14 @@ pub struct SeriesInfo {
     pub items_count: Option<i64>,
     #[serde(default)]
     pub is_listed: bool,
-    /// シリーズ内で 1 つ前の動画 (lazy API の `series.video.prev`)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prev_video: Option<SeriesVideoRef>,
-    /// シリーズ内で次の動画 (`series.video.next`)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_video: Option<SeriesVideoRef>,
-    /// シリーズの最初の動画 (`series.video.first`)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_video: Option<SeriesVideoRef>,
 }
 
-/// シリーズ内の前後の動画への参照。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesVideoRef {
@@ -277,10 +209,7 @@ pub struct VideoTag {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchOwner {
-    /// `"user"` or `"channel"`.
     pub kind: String,
-    /// user は数値 ID、channel は `ch` を外した数値 ID (フロントの
-    /// `/user/{id}?kind=channel` と検索結果の `channelId` に揃える)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -303,19 +232,15 @@ pub struct WatchViewer {
     pub is_premium: bool,
 }
 
-/// 視聴制限の手掛かり (v4 の `payment` / `video.permission`、v3 の `payment.video`)。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchAccess {
     #[serde(default)]
     pub is_authentication_required: bool,
-    /// レンタル / 購入 (PPV)。
     #[serde(default)]
     pub is_ppv: bool,
-    /// チャンネル会員限定 (入会が必要)。
     #[serde(default)]
     pub is_admission: bool,
-    /// プレミアム会員限定。
     #[serde(default)]
     pub is_premium_only: bool,
 }
@@ -351,7 +276,6 @@ pub struct MediaTrack {
 pub struct NvCommentSetup {
     pub server: String,
     pub thread_key: String,
-    /// Raw `params` object, forwarded verbatim to the threads API.
     pub params: Value,
 }
 
@@ -365,7 +289,6 @@ pub struct HlsAccessRights {
     pub expire_time: Option<String>,
 }
 
-/// lazy API が返す投稿者とシリーズ。
 #[derive(Debug, Clone, Default)]
 pub struct WatchLazyData {
     pub owner: Option<WatchOwner>,
@@ -373,8 +296,6 @@ pub struct WatchLazyData {
 }
 
 impl WatchLazyData {
-    /// 取れた分だけ `page` の投稿者・シリーズを差し替える (埋め込みの JSON-LD
-    /// 由来の投稿者より lazy の方がアイコン等が正確)。
     pub fn apply_to(self, page: &mut WatchPageData) {
         if self.owner.is_some() {
             page.owner = self.owner;
@@ -419,7 +340,6 @@ pub struct NiconicoWatchClient {
     session: std::sync::Arc<SessionStore>,
 }
 
-/// lazy 呼び出しの失敗。鍵の失効だけは watch を取り直して 1 回やり直す。
 enum LazyFailure {
     KeyExpired,
     Other(ApiError),
@@ -430,7 +350,6 @@ impl NiconicoWatchClient {
         Self::with_endpoints(WATCH_URL_BASE, NVAPI_BASE, session)
     }
 
-    /// 旧来の差し替え口。`hls_base` (`…/v1/watch/`) から nvapi の base を逆算する。
     pub fn with_bases(
         watch_base: &str,
         hls_base: &str,
@@ -441,8 +360,6 @@ impl NiconicoWatchClient {
         Self::build(watch_base, hls_base, nvapi_base, session)
     }
 
-    /// watch ページと nvapi (v1 access-rights / v4 watch) の base を指定する。
-    /// テストでは両方 mockito のサーバーに向ける。
     pub fn with_endpoints(
         watch_base: &str,
         nvapi_base: &str,
@@ -474,7 +391,6 @@ impl NiconicoWatchClient {
         })
     }
 
-    /// v4 watch 系 (`/v4/watch/...`) へ送る POST の共通ヘッダ。
     fn v4_post(&self, url: &str) -> reqwest::RequestBuilder {
         self.http
             .post(url)
@@ -487,9 +403,6 @@ impl NiconicoWatchClient {
             .header("X-Niconico-Language", "ja-jp")
     }
 
-    /// 視聴データを取得する主経路。v4 API を使い、使えなければ watch ページ HTML
-    /// (`$watchV4` / 旧 v3 の埋め込み) に落ちる。削除・非公開などの確定した拒否
-    /// ([`ApiError::WatchRefused`]) はフォールバックせずそのまま返す。
     pub async fn fetch_watch_data(&self, video_id: &str) -> Result<WatchPageData, ApiError> {
         ensure_valid_video_id(video_id)?;
         match self.fetch_watch_v4(video_id).await {
@@ -513,18 +426,10 @@ impl NiconicoWatchClient {
         }
     }
 
-    /// `POST /v4/watch/{id}`。副作用なし。応答の `domand_bid` を控えておく
-    /// (事前発行 HLS の master / AES 鍵はこれが無いと 403)。
-    ///
-    /// Cookie は `user_session` だけを付け、`domand_bid` は送らない。送ると
-    /// 応答で発行し直されず、ゲスト / ログインの切り替え後に古い bid が残る。
     pub async fn fetch_watch_v4(&self, video_id: &str) -> Result<WatchPageData, ApiError> {
         self.fetch_watch_v4_with(video_id, true).await
     }
 
-    /// `capture_bid` が false なら応答の `domand_bid` を控えない。再生中の HLS は
-    /// 発行時の bid でしか通らないので、再生とは別の用事 (ストーリーボードの鍵を
-    /// 取り直すなど) で視聴データを取る時に bid を差し替えてはいけない。
     async fn fetch_watch_v4_with(
         &self,
         video_id: &str,
@@ -568,8 +473,6 @@ impl NiconicoWatchClient {
         Ok(data)
     }
 
-    /// `POST /v4/watch/lazy/{id}` (`noSideEffect: true`)。鍵が失効していたら
-    /// watch を取り直して 1 回だけやり直す。
     pub async fn fetch_watch_lazy(&self, page: &WatchPageData) -> Result<WatchLazyData, ApiError> {
         let video_id = page.video.id.as_str();
         ensure_valid_video_id(video_id)?;
@@ -617,7 +520,6 @@ impl NiconicoWatchClient {
         let body = serde_json::json!({
             "actionTrackId": action_track_id,
             "keyToken": key,
-            // 付けないと視聴が記録される (視聴履歴・再生数)。
             "noSideEffect": true,
         });
         let mut request = self.v4_post(&url);
@@ -649,8 +551,6 @@ impl NiconicoWatchClient {
         parse_watch_lazy_response(&bytes).map_err(LazyFailure::Other)
     }
 
-    /// lazy API で投稿者とシリーズを補う。失敗しても再生は続けられるので
-    /// ログだけ残して埋め込みデータのまま返す。
     pub async fn enrich_with_lazy(&self, page: &mut WatchPageData) {
         if page.lazy_key.is_none() {
             return;
@@ -667,9 +567,6 @@ impl NiconicoWatchClient {
         }
     }
 
-    /// `POST /v4/watch/{id}/side-effect` — 視聴を niconico に記録する
-    /// (ログイン中なら視聴履歴、ゲストでも再生数)。Web プレイヤーが再生開始時に
-    /// 送るのと同じ。`action_track_id` は watch 取得時の `watchTrackId`。
     pub async fn record_view(
         &self,
         video_id: &str,
@@ -701,9 +598,6 @@ impl NiconicoWatchClient {
         Ok(())
     }
 
-    /// 再生用の HLS URL を決める。v4 の事前発行があり、鍵に要る `domand_bid`
-    /// も控えてあればそれを使う (追加リクエスト不要)。無ければ access-rights に
-    /// `outputs` を全部出して master を発行させる。
     pub async fn resolve_hls(
         &self,
         page: &WatchPageData,
@@ -729,8 +623,6 @@ impl NiconicoWatchClient {
         .await
     }
 
-    /// `POST /v1/watch/{id}/access-rights/hls`。`with_session` が false (ゲストの
-    /// 鍵) なら `user_session` を付けない — 付けると 400 INVALID_PARAMETER。
     async fn request_access_rights(
         &self,
         video_id: &str,
@@ -789,9 +681,6 @@ impl NiconicoWatchClient {
         let response = request.json(&body).send().await?;
         let status = response.status();
 
-        // Capture `domand_bid` Set-Cookie BEFORE consuming the body —
-        // niconico's CloudFront rejects subsequent HLS fragment fetches
-        // with 403 unless this cookie is forwarded.
         let captured_bid = capture_set_cookie(response.headers(), "domand_bid");
 
         let bytes = response.bytes().await?;
@@ -831,11 +720,6 @@ impl NiconicoWatchClient {
         Ok(parsed.data)
     }
 
-    /// `POST /v1/watch/{id}/access-rights/storyboard` — シーンサムネイル
-    /// (ストーリーボード) の署名付き URL を発行させる。公式 Android アプリの
-    /// ネイティブ実装・Web プレイヤーと同じく本文は送らず、鍵は視聴データの
-    /// `media.accessRightKey` (HLS と同じ鍵。HLS を発行した後でも通る — 実測)。
-    /// ログイン中の鍵でしか通らない。
     pub async fn request_storyboard(
         &self,
         video_id: &str,
@@ -864,7 +748,6 @@ impl NiconicoWatchClient {
             .header("X-Frontend-Version", FRONTEND_VERSION)
             .header("X-Request-With", "nicovideo")
             .header("X-Niconico-Language", "ja-jp");
-        // `domand_bid` は付けない (ストーリーボードの配信には要らない — 実測)。
         if let Some(cookie) = self.session.session_cookie() {
             request = request.header(header::COOKIE, cookie);
         }
@@ -882,7 +765,6 @@ impl NiconicoWatchClient {
         crate::api::storyboard::parse_access_response(&bytes)
     }
 
-    /// 発行された `storyboard.json` を取って読む。
     pub async fn fetch_storyboard_manifest(
         &self,
         access: &StoryboardAccess,
@@ -910,11 +792,6 @@ impl NiconicoWatchClient {
         )
     }
 
-    /// シーンサムネイルを取る。ログインしていない・その動画で出せない時は `Ok(None)`。
-    ///
-    /// 再生時の鍵 (`access_right_key`) があればまずそれを使う。鍵は 10 分ほどで
-    /// 失効するので、通らなければ視聴データを取り直して出し直す (その時は
-    /// `domand_bid` を差し替えない — 再生中の HLS が 403 になるため)。
     pub async fn fetch_storyboard(
         &self,
         video_id: &str,
@@ -958,9 +835,6 @@ impl NiconicoWatchClient {
 
 #[async_trait]
 impl WatchApi for NiconicoWatchClient {
-    /// watch ページ HTML を取って埋め込み JSON を読む (`$watchV4` / 旧 v3 形)。
-    /// v4 API が使えない時のフォールバック。投稿者・シリーズ・事前発行 HLS は
-    /// 入っていないので、必要なら [`NiconicoWatchClient::enrich_with_lazy`] で補う。
     async fn fetch_watch_page(&self, video_id: &str) -> Result<WatchPageData, ApiError> {
         ensure_valid_video_id(video_id)?;
 
@@ -1021,7 +895,6 @@ impl WatchApi for NiconicoWatchClient {
     }
 }
 
-/// `Set-Cookie` から `name` の値を拾う。空値は無視する。
 fn capture_set_cookie(headers: &header::HeaderMap, name: &str) -> Option<String> {
     let prefix = format!("{name}=");
     headers
@@ -1033,8 +906,6 @@ fn capture_set_cookie(headers: &header::HeaderMap, name: &str) -> Option<String>
         .find(|value| !value.is_empty())
 }
 
-/// RFC 3339 の期限まで `secs` 秒を切っているか。読めない値は「切れていない」扱い
-/// (使ってみて 403 なら呼び出し側の再発行に任せる)。
 fn expires_within(expire_time: Option<&str>, secs: i64) -> bool {
     let Some(raw) = expire_time else {
         return false;
@@ -1045,7 +916,6 @@ fn expires_within(expire_time: Option<&str>, secs: i64) -> bool {
     }
 }
 
-/// nvapi のエラー応答 `{ meta: { errorCode } }` からコードだけ取り出す。
 fn nvapi_error_code(body: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(body).ok()?;
     value
@@ -1054,8 +924,6 @@ fn nvapi_error_code(body: &[u8]) -> Option<String> {
         .map(String::from)
 }
 
-/// watch 系の非 2xx 応答を [`ApiError`] にする。削除・存在しない・メンテなど
-/// フォールバックしても変わらないものは [`ApiError::WatchRefused`]。
 fn watch_http_error(label: &str, status: u16, body: &[u8]) -> ApiError {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     let error_code = parsed
@@ -1086,7 +954,6 @@ fn watch_http_error(label: &str, status: u16, body: &[u8]) -> ApiError {
     }
 }
 
-/// 拒否理由を利用者向けの文に。末尾に診断用の生コードを付ける。
 pub fn watch_refusal_message(
     status: u16,
     error_code: Option<&str>,
@@ -1121,7 +988,6 @@ pub fn watch_refusal_message(
     }
 }
 
-/// 再生情報 (`media`) が無い時に、なぜ再生できないかを利用者向けに説明する。
 pub fn playback_unavailable_message(page: &WatchPageData) -> String {
     let premium_viewer = page.viewer.as_ref().is_some_and(|v| v.is_premium);
     if page.video.is_deleted {
@@ -1149,10 +1015,6 @@ pub fn playback_unavailable_message(page: &WatchPageData) -> String {
     }
 }
 
-/// Lightweight URL component encoder for the small set of chars that appear
-/// in actionTrackId — pulling in `urlencoding` would add another dep just
-/// for this. The id only contains `[A-Za-z0-9_]` so this is a no-op in
-/// practice; we keep it for safety if generation ever changes.
 fn urlencoding_simple(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -1175,7 +1037,6 @@ fn is_valid_video_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// 動画 ID を URL のパスへ埋め込んでよい形か確かめる (英数字・`-`・`_` だけ)。
 pub(crate) fn ensure_valid_video_id(video_id: &str) -> Result<(), ApiError> {
     if is_valid_video_id(video_id) {
         Ok(())
@@ -1186,8 +1047,6 @@ pub(crate) fn ensure_valid_video_id(video_id: &str) -> Result<(), ApiError> {
     }
 }
 
-/// Public for unit-testability — extracts the `server-response` JSON and
-/// projects the subset we care about. `$watchV4` 形 (2026-) と旧 v3 形の両方を読む。
 pub fn parse_watch_html(html: &str) -> Result<WatchPageData, ApiError> {
     let captures = meta_regex().captures(html).ok_or_else(|| {
         ApiError::ResponseShape("watch page missing <meta name=\"server-response\">".into())
@@ -1205,7 +1064,6 @@ pub fn parse_watch_html(html: &str) -> Result<WatchPageData, ApiError> {
     project_watch_data(&value)
 }
 
-/// `POST /v4/watch/{id}` の応答本文 (`{ meta, data }`) を読む。
 pub fn parse_watch_v4_response(bytes: &[u8]) -> Result<WatchPageData, ApiError> {
     let root: Value = serde_json::from_slice(bytes)
         .map_err(|e| ApiError::ResponseShape(format!("watch v4 JSON parse failed: {e}")))?;
@@ -1216,7 +1074,6 @@ pub fn parse_watch_v4_response(bytes: &[u8]) -> Result<WatchPageData, ApiError> 
     project_watch_v4(data)
 }
 
-/// `POST /v4/watch/lazy/{id}` の応答本文を読む。
 pub fn parse_watch_lazy_response(bytes: &[u8]) -> Result<WatchLazyData, ApiError> {
     let root: Value = serde_json::from_slice(bytes)
         .map_err(|e| ApiError::ResponseShape(format!("watch lazy JSON parse failed: {e}")))?;
@@ -1230,8 +1087,6 @@ pub fn parse_watch_lazy_response(bytes: &[u8]) -> Result<WatchLazyData, ApiError
     })
 }
 
-/// 投稿者 ID を表示・遷移に使う形へ揃える。channel は `ch` を外した数値にする
-/// (フロントは `/user/{id}?kind=channel` から `ch{id}` を組み立てる)。
 pub fn normalize_owner_id(kind: &str, raw: &str) -> String {
     let raw = raw.trim();
     if kind == "channel" {
@@ -1259,14 +1114,12 @@ fn bool_at(value: &Value, pointer: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// v4 の watch データ (`data` / `$watchV4.data`) を射影する。
 fn project_watch_v4(data: &Value) -> Result<WatchPageData, ApiError> {
     let video_node = data
         .get("video")
         .filter(|v| v.is_object())
         .ok_or_else(|| ApiError::ResponseShape("watch v4 data has no video".into()))?;
 
-    // `normal` が安定した素の URL。`player` / `ogp` は署名付きで失効する。
     let thumbnail_url = ["normal", "large", "middle", "short", "player", "ogp"]
         .iter()
         .find_map(|key| non_empty_str(video_node.pointer(&format!("/thumbnail/{key}"))));
@@ -1331,7 +1184,6 @@ fn project_watch_v4(data: &Value) -> Result<WatchPageData, ApiError> {
 
     Ok(WatchPageData {
         video,
-        // 投稿者は lazy で取る。それまでは JSON-LD の owner で埋めておく。
         owner: data
             .pointer("/metadata/jsonLd/owner")
             .and_then(parse_json_ld_owner),
@@ -1358,7 +1210,6 @@ fn project_watch_v4(data: &Value) -> Result<WatchPageData, ApiError> {
     })
 }
 
-/// `player.initialPlayback` (`{ type, positionSec }`)。null や `type` の無いものは `None`。
 fn parse_initial_playback(node: Option<&Value>) -> Option<InitialPlayback> {
     let node = node.filter(|n| n.is_object())?;
     Some(InitialPlayback {
@@ -1370,7 +1221,6 @@ fn parse_initial_playback(node: Option<&Value>) -> Option<InitialPlayback> {
     })
 }
 
-/// 旧 (v3) 形の埋め込み `/data/response/{video,owner,media.domand,…}` を射影する。
 fn project_watch_data(root: &Value) -> Result<WatchPageData, ApiError> {
     let response = root
         .pointer("/data/response")
@@ -1429,7 +1279,6 @@ fn project_watch_data(root: &Value) -> Result<WatchPageData, ApiError> {
             .map(|s| s.to_string()),
     };
 
-    // v3 のチャンネル動画は `owner` が null で `channel` に投稿元が入る。
     let owner = response
         .get("owner")
         .and_then(parse_owner)
@@ -1499,8 +1348,6 @@ fn project_watch_data(root: &Value) -> Result<WatchPageData, ApiError> {
     })
 }
 
-/// `value` を JSON 配列として読み、各要素に `parse_item` を適用して `None` を
-/// 捨てた `Vec<T>` を返す。配列でない/`None` の場合は空 Vec。
 fn parse_json_array<T>(
     value: Option<&Value>,
     parse_item: impl FnMut(&Value) -> Option<T>,
@@ -1511,8 +1358,6 @@ fn parse_json_array<T>(
     arr.iter().filter_map(parse_item).collect()
 }
 
-/// niconico の `id` 系フィールドは API バージョンによって i64 / 数字文字列 /
-/// 文字列の 3 種で返ってくる。どれでも文字列として受け取れるように正規化する。
 pub fn json_value_as_id_string(v: &Value) -> Option<String> {
     v.as_i64()
         .map(|n| n.to_string())
@@ -1527,7 +1372,6 @@ fn parse_tags(value: Option<&Value>) -> Vec<VideoTag> {
                 .get("isLocked")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            // v4 にはカテゴリタグの概念が無い (ジャンルに置き換わった)。
             is_category: node
                 .get("isCategory")
                 .and_then(Value::as_bool)
@@ -1586,8 +1430,6 @@ fn parse_v3_channel_owner(node: &Value) -> Option<WatchOwner> {
     })
 }
 
-/// v4 `metadata.jsonLd.owner` (`{ id, type, name, iconUrl }`)。lazy が取れない
-/// 時の投稿者情報。
 fn parse_json_ld_owner(node: &Value) -> Option<WatchOwner> {
     if !node.is_object() {
         return None;
@@ -1604,8 +1446,6 @@ fn parse_json_ld_owner(node: &Value) -> Option<WatchOwner> {
     })
 }
 
-/// lazy の `owner`。user は `{ id: number, nickname, icon.url }`、channel は
-/// `{ id: "ch…", name, thumbnail.url }`。
 fn parse_lazy_owner(node: &Value) -> Option<WatchOwner> {
     if !node.is_object() {
         return None;
@@ -1641,7 +1481,6 @@ fn parse_series_video_ref(node: Option<&Value>) -> Option<SeriesVideoRef> {
     })
 }
 
-/// lazy の `series` (`{ id, title, description, thumbnailUrl, video: { prev, next, first } }`)。
 fn parse_lazy_series(node: &Value) -> Option<SeriesInfo> {
     if !node.is_object() {
         return None;
@@ -1764,12 +1603,6 @@ fn is_authorized_track(track: &MediaTrack, allowed: &HashSet<String>) -> bool {
     allowed.is_empty() || allowed.contains(&track.id)
 }
 
-/// Build playable quality candidates, ordered from best to worst.
-///
-/// Niconico can mark a track as available while the `accessRightKey` only
-/// authorizes a subset. HLS access-rights returns HTTP 400 INVALID_PARAMETER
-/// when an unauthorized or incompatible pair is submitted, so callers should
-/// try these in order until one succeeds.
 pub fn quality_candidates(domand: &DomandSetup) -> Vec<QualityCandidate> {
     let authorized = authorized_qualities(&domand.access_right_key).unwrap_or_default();
 
@@ -1810,8 +1643,6 @@ pub fn quality_candidates(domand: &DomandSetup) -> Vec<QualityCandidate> {
     candidates
 }
 
-/// Pick the highest-quality available video track + the best audio track.
-/// Returns the IDs in `(video_id, audio_id, label)` form.
 pub fn pick_best_quality(domand: &DomandSetup) -> Option<(String, String, Option<String>)> {
     quality_candidates(domand)
         .into_iter()
@@ -1831,11 +1662,6 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    // 2026-10-31 にゲスト (Cookie なし) で取得した実応答。accessRightKey は
-    // 画質 ID (`v`/`a`) だけを残した署名なしの JWT に、HLS の署名付き URL・
-    // threadKey・lazy.authKey・nicosid・watchTrackId・editKey・追跡用 ID は
-    // 無害な値に置き換えてある。watch ページは server-response の meta だけ、
-    // チャンネル一覧は一覧部分だけを残している。取り直す時も同じ値を伏せること。
     const V4_PAGE_SM9: &str =
         include_str!("../../tests/fixtures/niconico/watch_page_v4_guest_sm9.html");
     const V4_API_SERIES: &str =
@@ -2014,11 +1840,8 @@ mod tests {
         assert!(is_valid_video_id("so12345"));
     }
 
-    // ---- 2026 年以降の `$watchV4` 形 (実応答) ----
-
     #[test]
     fn parses_the_current_watch_page_html() {
-        // 旧パーサは `/data/response/video` が無くてここで落ちていた。
         let data = parse_watch_html(V4_PAGE_SM9).expect("parse $watchV4 page");
         assert_eq!(data.video.id, "sm9");
         assert_eq!(data.video.duration, 320);
@@ -2042,7 +1865,6 @@ mod tests {
             .iter()
             .any(|t| t.name == "陰陽師" && t.is_locked));
 
-        // HTML 埋め込みはゲスト (viewer null)。事前発行 HLS は入らない。
         assert!(data.is_guest);
         assert!(data.preissued_hls.is_none());
         assert_eq!(data.lazy_key.as_deref(), Some("redacted-lazy-auth-key"));
@@ -2158,7 +1980,6 @@ mod tests {
             matches!(&missing, ApiError::WatchRefused { message, .. } if message.contains("見つかりません")),
             "{missing:?}"
         );
-        // 400 (ヘッダ不足など) は確定した拒否ではないので HTML へ落とせる。
         let bad = watch_http_error(
             "watch v4",
             400,
@@ -2205,8 +2026,6 @@ mod tests {
         assert!(expires_within(Some("2000-01-01T00:00:00+00:00"), 60));
         assert!(!expires_within(Some("2999-01-01T00:00:00+00:00"), 60));
     }
-
-    // ---- HTTP の振る舞い (mockito) ----
 
     fn v4_body_with_hls(expire: &str) -> String {
         let mut v: Value = serde_json::from_str(V4_API_SERIES).unwrap();
@@ -2335,7 +2154,6 @@ mod tests {
                 "actionTrackId".into(),
                 "Redacted00_1700000000000".into(),
             ))
-            // ゲストの鍵に user_session を付けると 400 になる。
             .match_header("cookie", mockito::Matcher::Missing)
             .with_status(201)
             .with_header("set-cookie", "domand_bid=fresh; Path=/")
@@ -2343,11 +2161,9 @@ mod tests {
             .create_async()
             .await;
 
-        // セッションは設定済みだが、データはゲスト扱い (= 失効したセッション)。
         let session = Arc::new(SessionStore::empty());
         session.set("user_session_expired".into());
         let client = client_for(&server, Arc::clone(&session));
-        // 期限切れ間近の事前発行は使わない。
         let data =
             parse_watch_v4_response(v4_body_with_hls("2000-01-01T00:00:00+00:00").as_bytes())
                 .unwrap();
@@ -2429,9 +2245,6 @@ mod tests {
         mock.assert_async().await;
     }
 
-    // ---- ストーリーボード / 続きから再生 ----
-
-    /// ログイン中の v4 応答の形 (2026-11 実測) を V4 のゲスト実応答に重ねる。
     fn v4_logged_in_body(initial_playback: Value) -> String {
         let mut v: Value = serde_json::from_str(V4_API_SERIES).unwrap();
         v["data"]["media"]["isStoryboardAvailable"] = Value::Bool(true);
@@ -2452,7 +2265,6 @@ mod tests {
         assert_eq!(ip.kind, "resume");
         assert_eq!(ip.resume_position(), Some(42.5));
 
-        // 非プレミアムは positionSec が null で返る (実測) → 続きからの位置は無い。
         let body = v4_logged_in_body(serde_json::json!({ "type": "resume", "positionSec": null }));
         let data = parse_watch_v4_response(body.as_bytes()).unwrap();
         assert_eq!(
@@ -2461,14 +2273,12 @@ mod tests {
                 .and_then(InitialPlayback::resume_position),
             None
         );
-        // `from` は開始位置の指定で、続きから再生ではない。
         let from = InitialPlayback {
             kind: "from".into(),
             position_sec: Some(10.0),
         };
         assert_eq!(from.resume_position(), None);
 
-        // ゲストの実応答には無い。
         let guest = parse_watch_v4_response(V4_API_SERIES.as_bytes()).unwrap();
         assert!(!guest.is_storyboard_available);
         assert_eq!(guest.initial_playback, None);
@@ -2509,7 +2319,6 @@ mod tests {
 
     #[tokio::test]
     async fn storyboard_needs_a_login_and_keeps_the_playing_bid() {
-        // ゲストでは問い合わせもしない。
         let server = mockito::Server::new_async().await;
         let guest = client_for(&server, Arc::new(SessionStore::empty()));
         assert_eq!(
@@ -2520,8 +2329,6 @@ mod tests {
             None
         );
 
-        // 再生時の鍵が失効していたら視聴データを取り直す。取り直しで発行される
-        // domand_bid で再生中の bid を上書きしてはいけない。
         let mut server = mockito::Server::new_async().await;
         let expired = server
             .mock("POST", "/v1/watch/sm41984256/access-rights/storyboard")
@@ -2534,7 +2341,6 @@ mod tests {
             .mock("POST", "/v4/watch/sm41984256")
             .with_status(200)
             .with_header("set-cookie", "domand_bid=other-bid; Path=/")
-            // ログインが切れていてゲスト扱いの応答 → 出せないので None。
             .with_body(V4_API_SERIES)
             .create_async()
             .await;

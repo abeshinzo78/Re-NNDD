@@ -1,14 +1,3 @@
-//! プラグイン関連の Tauri command。`lib.rs` の `invoke_handler` から
-//! 一括で登録される。
-//!
-//! - `plugin_list_installed` / `plugin_get_manifest`: 一覧 + 単体取得
-//! - `plugin_install_from_zip`: ZIP からインストール (path 受け取り)
-//! - `plugin_uninstall`: 削除 (DB + ファイル)
-//! - `plugin_set_enabled`: 有効/無効切替 (DB + runtime)
-//! - `plugin_invoke`: dispatcher 入口
-//!
-//! 全コマンドが `Result<_, AppError>` を返し panic しない。
-
 use std::sync::Arc;
 use std::sync::LazyLock;
 
@@ -25,14 +14,6 @@ use crate::plugins::registry;
 use crate::plugins::runtime::PluginRuntime;
 use crate::plugins::DispatchError;
 
-/// install / uninstall コマンド全体を直列化する高位ロック。
-/// installer.rs 内部の INSTALL_MUTEX は fs 操作のみを守るため、
-/// `installer::install_from_zip_path` (fs) → `library.lock().await` → DB upsert
-/// → runtime.upsert の間に uninstall コマンドが割り込むと、install が
-/// 既に削除されたディレクトリに対して DB 行を作る race がある
-/// (Codex review r3298119187)。command 入口でこのロックを取り、
-/// fs/DB/runtime 全部終わるまで保持する。
-/// parking_lot は await を跨げないので、await を跨げる tokio Mutex を使う。
 static COMMAND_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,8 +28,6 @@ pub struct PluginInfo {
     pub homepage: Option<String>,
     pub entry: String,
     pub permissions: Vec<String>,
-    /// `$APPDATA/plugins/<id>/<entry>` の **絶対パス**。フロントは
-    /// `convertFileSrc(...)` で asset:// に変換して動的 `import()` する。
     pub entry_abs_path: String,
     pub installed_at: i64,
     pub updated_at: i64,
@@ -154,10 +133,6 @@ pub async fn plugin_install_from_zip(
     let now = now_unix_secs();
     let db_result = {
         let conn = library.lock().await;
-        // 上書き (replace=true) の場合は既存行の enabled フラグを保持したい。
-        // registry::upsert の SQL は ON CONFLICT 時に enabled を触らないので
-        // DB 側は既存値が残るが、in-memory runtime と返値 PluginInfo は
-        // ここで明示的に保持しないと split-brain になる (Codex review #1)。
         let prev = registry::get(&conn, &install_res.manifest.id)
             .map(|opt| opt.map(|r| r.enabled).unwrap_or(false));
         let upserted = prev.and_then(|p| {
@@ -171,10 +146,6 @@ pub async fn plugin_install_from_zip(
             .map(|_| p)
         });
         if let Ok(p) = &upserted {
-            // runtime も DB ロックを保持したまま更新する。別 task の
-            // plugin_set_enabled が間に割り込んで先に runtime を書き込み、
-            // ここでそれを stale な値で上書きするレースを防ぐ
-            // (Codex review r3297638386)。
             runtime.upsert(&install_res.manifest.id, install_res.manifest.clone(), *p);
         }
         upserted
@@ -182,9 +153,6 @@ pub async fn plugin_install_from_zip(
     let previous_enabled = match db_result {
         Ok(p) => p,
         Err(e) => {
-            // DB upsert 失敗。展開済みディレクトリを残すと次回 install が
-            // AlreadyInstalled で詰まる (Codex review r3297741222 関連: orphan dir
-            // 問題)。ベストエフォートでクリーンアップしてからエラーを返す。
             if let Err(rm_err) = installer::uninstall(&root, &install_res.manifest.id) {
                 tracing::warn!(
                     plugin_id = %install_res.manifest.id,
@@ -196,7 +164,6 @@ pub async fn plugin_install_from_zip(
         }
     };
 
-    // インストール直後の Info を返す。再ロード不要 (DB と一致しているはず)。
     Ok(row_to_info(
         &install_res.manifest.id,
         &install_res.manifest,
@@ -216,19 +183,11 @@ pub async fn plugin_uninstall(
 ) -> Result<()> {
     let _cmd_guard = COMMAND_LOCK.lock().await;
     let root = plugins_root(&app)?;
-    // 1) DB を canonical として先に削除する。これが失敗した場合は何もしないで
-    //    エラーを返す → ファイルも runtime も無変更で、ユーザは安全に retry できる
-    //    (Codex review r3297535066: DB と FS の divergence 防止)。
     {
         let conn = library.lock().await;
         registry::delete(&conn, &id).map_err(AppError::from)?;
     }
-    // 2) in-memory runtime (DB が canonical なので順番依存無し; 落ちないので無条件)
     runtime.remove(&id);
-    // 3) ファイル削除。DB は既に消えているのでアプリ起動時には認識されない
-    //    が、ディレクトリが残ると同 ID の再インストール (replace=false) が
-    //    AlreadyInstalled で失敗する。ユーザにその事実を伝えるためエラーを
-    //    surface する (Codex review r3297638384)。
     installer::uninstall(&root, &id).map_err(|e| {
         AppError::Other(format!(
             "DB からは削除しましたが、プラグインディレクトリの削除に失敗しました: {e}。\
@@ -248,22 +207,12 @@ pub async fn plugin_set_enabled(
     let now = now_unix_secs();
     {
         let conn = library.lock().await;
-        // 先に runtime cache の有無を確認する。無いまま DB を書くと、
-        // 後段 runtime.set_enabled が cache miss でエラーを返した時には
-        // 既に DB だけ更新されてしまっており、その時点で DB↔runtime が
-        // divergent になる (Codex #5 P2)。事前チェックで DB 書き込み前に
-        // 失敗させて divergence を排除する。
         if runtime.get(&id).is_none() {
             return Err(AppError::Other(format!(
                 "plugin {id} は runtime キャッシュにありません \
                  (manifest が壊れている可能性があります)。修復するにはアプリを再起動してください。"
             )));
         }
-        // ロールバック用の **元の enabled 値** を DB から取得しておく
-        // (no-op set のケース = 既に enabled と同値だった場合、`!enabled`
-        // で復元すると状態が反転してしまう問題への対処)。
-        // ここで `prev_enabled` を取得できなかった (= row 消失) ケースは
-        // 続く set_enabled の changed=0 で検出する。
         let prev_enabled: Option<bool> = registry::get(&conn, &id)
             .map(|opt| opt.map(|r| r.enabled))
             .map_err(AppError::from)?;
@@ -271,14 +220,7 @@ pub async fn plugin_set_enabled(
         if changed == 0 {
             return Err(AppError::Other(format!("plugin not found: {id}")));
         }
-        // 直前に entry を確認しているので set_enabled は失敗しないはずだが、
-        // 並列に remove された万一のレースに備えて結果をチェックし、その場合は
-        // DB をロールバックして divergence を残さない。
         if !runtime.set_enabled(&id, enabled) {
-            // 取得済みの prev_enabled で復元する。取れていなかった場合のみ
-            // フォールバックで !enabled (これは ON↔OFF のトグル前提なので
-            // no-op set 時は反転するが、prev_enabled が取れない時点で row 消失
-            // を意味するので影響は小さい)。
             let restore = prev_enabled.unwrap_or(!enabled);
             let _ = registry::set_enabled(&conn, &id, restore, now);
             return Err(AppError::Other(format!(

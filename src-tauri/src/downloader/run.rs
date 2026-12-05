@@ -1,17 +1,3 @@
-//! 1 ジョブ分の HLS ダウンロード実行。
-//!
-//! API 階層:
-//! - [`download_media_playlist`] — media playlist 1 本（映像 or 音声）を
-//!   全 segment 並列フェッチして出力ファイルに連結書き出し。AES-128 暗号化
-//!   セグメントは fetch 時に復号する。
-//! - [`pick_video_and_audio`] — master playlist を読み、最高 bandwidth の
-//!   映像 variant + それに紐付く音声 media URL を返す。
-//! - [`download_video_track`] — 映像のみ落としたい時の薄いラッパ
-//!   （既存ユーザ向け、テストで使用）。
-//!
-//! 出力は CMAF / fragmented MP4 を `init + seg0 + seg1 ...` の順で連結した
-//! バイト列。映像と音声を別ファイルに保存する。単一 MP4 への mux は段階6 以降。
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,14 +14,15 @@ use super::hls::{parse_master, parse_media, KeyInfo, MediaPlaylist, Segment};
 
 const DEFAULT_CONCURRENCY: usize = 6;
 
-/// DL 中に発生する事象。`SegmentDone` の累計で進捗 % を出せる。
 #[derive(Debug, Clone)]
 pub enum Progress {
-    /// 解析完了。これから DL する init + segments の合計。
-    Started { total_segments: usize },
-    /// 1 segment の DL 完了（順序保証なし、index は m3u8 内の順序）。
-    SegmentDone { index: usize, bytes: u64 },
-    /// 全 segment 完了。最終的に書き出されたファイルサイズ。
+    Started {
+        total_segments: usize,
+    },
+    SegmentDone {
+        index: usize,
+        bytes: u64,
+    },
     Finished {
         output_path: PathBuf,
         total_bytes: u64,
@@ -50,16 +37,11 @@ pub struct DownloadOptions {
 
 #[derive(Debug, Clone)]
 pub struct PickedTracks {
-    /// 映像 media playlist URL（必ず 1 本ある）
     pub video_media_url: String,
-    /// 音声 media playlist URL（master が EXT-X-MEDIA で持っていれば）
     pub audio_media_url: Option<String>,
-    /// 参考: 選択した variant の解像度
     pub resolution: Option<(u32, u32)>,
 }
 
-/// master.m3u8 を取得して、最高 bandwidth の video variant と
-/// それに紐付く audio group の URL を返す。
 pub async fn pick_video_and_audio(
     client: &DomandClient,
     master_url: &str,
@@ -92,7 +74,6 @@ pub async fn pick_video_and_audio(
     })
 }
 
-/// 1 本の media playlist を全部落として `output_path` に書き出す。
 pub async fn download_media_playlist<F>(
     client: &DomandClient,
     media_url: &str,
@@ -118,7 +99,6 @@ where
     Ok(total_bytes)
 }
 
-/// 段階2 互換のラッパ（映像のみ）。
 pub async fn download_video_track<F>(
     client: &DomandClient,
     master_url: &str,
@@ -148,9 +128,6 @@ where
     let tmp_path = with_extension_suffix(&options.output_path, ".part");
     let result = write_concatenated_inner(client, media, options, &tmp_path, on_progress).await;
     if result.is_err() {
-        // 失敗時に書き途中の .part を消さないと、HLS 1 本で数百 MB
-        // のゴミがディスクに残り続ける。`tokio::fs::File` はスコープを
-        // 抜けてもファイル自体を unlink しないため明示的に削除する。
         let _ = tokio::fs::remove_file(&tmp_path).await;
     }
     result
@@ -169,7 +146,6 @@ where
     let mut file = tokio::fs::File::create(tmp_path).await?;
     let mut written: u64 = 0;
 
-    // init segment は最初に 1 回だけ。CMAF init は暗号化されない仕様。
     if let Some(init_uri) = media.init_uri.as_deref() {
         let bytes = match media.init_byte_range {
             Some(br) => {
@@ -183,7 +159,6 @@ where
         written += bytes.len() as u64;
     }
 
-    // 並列 fetch + index 順 write
     let raw = options.concurrency.unwrap_or(0);
     let concurrency = if raw == 0 {
         DEFAULT_CONCURRENCY
@@ -193,11 +168,6 @@ where
     let sem = Arc::new(Semaphore::new(concurrency));
     let key_cache: Arc<Mutex<HashMap<String, [u8; 16]>>> = Arc::new(Mutex::new(HashMap::new()));
 
-    // `JoinSet` で「完了したものから」拾う。Vec<JoinHandle> を順に await
-    // すると、idx=0 の通信が遅いときに idx=1.. が先に終わっても
-    // SegmentDone を発火できず、UI の進捗バーが固まったあとに一気に
-    // 跳ねる挙動になる（並列 DL 自体は spawn 時点で動いているが、
-    // 進捗イベントだけが index 順に直列化されてしまう）。
     let mut set = tokio::task::JoinSet::new();
     for (idx, seg) in media.segments.iter().enumerate() {
         let permit_sem = Arc::clone(&sem);
@@ -231,8 +201,6 @@ where
             next_to_write += 1;
         }
     }
-    // ここに到達して buffered が空でないのは BUG（next_to_write が穴を持っている
-    // ことになる）なので保険として書き出すが、本来は到達しない。
     for (_idx, b) in buffered.into_iter() {
         file.write_all(&b).await?;
         written += b.len() as u64;
@@ -284,8 +252,6 @@ async fn fetch_key(
     key_uri: &str,
     cache: &Arc<Mutex<HashMap<String, [u8; 16]>>>,
 ) -> Result<[u8; 16], ApiError> {
-    // single-flight: 取得中は他のタスクをブロックして二重 fetch を防ぐ。
-    // 鍵 fetch は 1 playlist で高々数本なので serialize しても問題なし。
     let mut cache_lock = cache.lock().await;
     if let Some(k) = cache_lock.get(key_uri) {
         return Ok(*k);
@@ -471,7 +437,7 @@ mod tests {
             .mock("GET", "/k.bin")
             .with_status(200)
             .with_body(key)
-            .expect_at_most(1) // 鍵キャッシュが効いていることを確認
+            .expect_at_most(1)
             .create_async()
             .await;
         let _m_init = server

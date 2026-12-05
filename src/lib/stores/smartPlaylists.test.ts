@@ -191,7 +191,6 @@ describe('filterToSearchQuery (online snapshot search)', () => {
   });
 
   test('channel uploaders filter on channelId, not userId', () => {
-    // チャンネル ID を userId で引くと別名前空間になり 0 件 / 無関係な結果になる。
     const q = filterToSearchQuery({ q: 'a', uploaderId: 'ch2632720', uploaderType: 'channel' });
     expect(q.filters).toContainEqual({ field: 'channelId', op: 'eq', value: 'ch2632720' });
     expect(q.filters).not.toContainEqual({ field: 'userId', op: 'eq', value: 'ch2632720' });
@@ -214,8 +213,6 @@ describe('filterToSearchQuery (online snapshot search)', () => {
   });
 
   test('legacy local-only sort fields fall back to default online sort', () => {
-    // Snapshot Search の _sort は必須なので、旧仕様の `downloaded_at` 等が
-    // 残っていても必ず妥当な sort を組み立てる (bug: HTTP 400)。
     for (const stale of ['downloaded_at', 'title', 'play_count', 'last_played_at', 'random']) {
       const q = filterToSearchQuery({ q: 'a', sortBy: stale, sortOrder: 'desc' });
       expect(q.sort).toEqual({ field: 'viewCounter', direction: 'desc' });

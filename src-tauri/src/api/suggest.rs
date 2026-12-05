@@ -1,10 +1,3 @@
-//! 検索キーワードのサジェスト (`https://sug.search.nicovideo.jp/suggestion/expand/{q}`)。
-//!
-//! 公式 Android アプリ (9.19.0) のホスト表 (`res/values/strings.xml` の
-//! `server_sugoi_api_url`) にあるホストで、Web の検索欄も同じものを使う。
-//! 応答は `{ "candidates": ["…", …] }` (最大 10 件、ログイン不要 — 2026-11 実測)。
-//! CORS ヘッダーを返さないので WebView からは直接取れず、Rust 側で取る。
-
 use std::time::Duration;
 
 use reqwest::header;
@@ -15,7 +8,6 @@ use crate::api::nvapi;
 use crate::error::ApiError;
 
 pub const SUGGEST_BASE: &str = "https://sug.search.nicovideo.jp";
-/// これより長い入力は候補が出ないので送らない。
 pub const MAX_QUERY_CHARS: usize = 64;
 const MAX_CANDIDATES: usize = 20;
 
@@ -29,7 +21,6 @@ impl SuggestClient {
         Self::with_base(SUGGEST_BASE)
     }
 
-    /// テスト用にホストを差し替える。
     pub fn with_base(base: &str) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
             .user_agent(nvapi::BROWSER_UA)
@@ -52,7 +43,6 @@ impl SuggestClient {
         Ok(url)
     }
 
-    /// 入力中のキーワードに対する候補。空白だけ・長すぎる入力は問い合わせずに空を返す。
     pub async fn suggest(&self, query: &str) -> Result<Vec<String>, ApiError> {
         let query = query.trim();
         if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS {
@@ -75,7 +65,6 @@ impl SuggestClient {
     }
 }
 
-/// `{ "candidates": [...] }` を読む。重複と空文字は落とす。
 pub fn parse_candidates(body: &[u8]) -> Result<Vec<String>, ApiError> {
     let root: Value = serde_json::from_slice(body)
         .map_err(|e| ApiError::ResponseShape(format!("suggestion JSON parse failed: {e}")))?;
@@ -139,7 +128,6 @@ mod tests {
         );
         mock.assert_async().await;
 
-        // 問い合わせずに空を返す (mock が無いので呼べば失敗する)。
         assert!(client.suggest("   ").await.unwrap().is_empty());
         let long: String = "あ".repeat(MAX_QUERY_CHARS + 1);
         assert!(client.suggest(&long).await.unwrap().is_empty());

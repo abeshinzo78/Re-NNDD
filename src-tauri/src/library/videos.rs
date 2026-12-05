@@ -1,8 +1,3 @@
-//! `videos` / `tags` / `comment_snapshots` / `comments` への書き込み。
-//!
-//! ダウンロード完了時に呼ばれ、メタ・タグ・初期コメスナップショットを
-//! 1 トランザクションで原子的に書き込む。FTS5 は INSERT トリガで自動同期される。
-
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -24,12 +19,9 @@ pub struct VideoRecord {
     pub comment_count: Option<i64>,
     pub mylist_count: Option<i64>,
     pub thumbnail_url: Option<String>,
-    /// `app_data_dir` からの相対パス。例: `"videos/sm9/video.mp4"`
     pub video_path: Option<String>,
     pub raw_meta_json: Option<String>,
-    /// "1280x720" 形式。yt-dlp info の width/height から作る。Optional。
     pub resolution: Option<String>,
-    /// 縦長ショート動画かどうか。ダウンロード時に watch page の contentType から取得。
     #[serde(default)]
     pub is_short: bool,
 }
@@ -52,7 +44,6 @@ pub struct CommentRecord {
     pub posted_at: Option<i64>,
 }
 
-/// 取り込みパッケージ。DL 完了時にこの 1 つを書き込めば充分という設計。
 pub struct IngestPayload<'a> {
     pub video: &'a VideoRecord,
     pub tags: &'a [TagRecord],
@@ -67,13 +58,6 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-/// DL 完了時の書き込み一式。新規 / 既存どちらでも安全。
-///
-/// - videos: ON CONFLICT(id) DO UPDATE — 既存行はメタを上書き、`video_path` と
-///   `downloaded_at` も更新する
-/// - tags(source='official'): いったん全削除してから入れ直す
-/// - comment_snapshots + comments: 新規 snapshot を 1 件作って下に詰める。
-///   既存 snapshot が無ければ `is_initial = 1` でマークする。
 pub fn ingest_downloaded(
     conn: &mut Connection,
     payload: &IngestPayload<'_>,
@@ -89,7 +73,6 @@ pub fn ingest_downloaded(
     Ok(snapshot_id)
 }
 
-/// 動画ローカルファイル消失時などに `video_path` だけ書き換えたいケース用。
 pub fn set_video_path(
     conn: &Connection,
     video_id: &str,
@@ -340,12 +323,10 @@ mod tests {
         )
         .unwrap();
 
-        // video 行
         let stored = get_video(&conn, "sm9").unwrap().unwrap();
         assert_eq!(stored.title, "テスト動画");
         assert_eq!(stored.video_path.as_deref(), Some("videos/sm9/video.mp4"));
 
-        // tags
         let mut tag_names: Vec<String> = conn
             .prepare("SELECT name FROM tags WHERE video_id = 'sm9' ORDER BY name")
             .unwrap()
@@ -359,7 +340,6 @@ mod tests {
             vec!["VOCALOID".to_string(), "初音ミク".to_string()]
         );
 
-        // snapshot
         let (is_initial, comment_count): (i64, i64) = conn
             .query_row(
                 "SELECT is_initial, comment_count FROM comment_snapshots WHERE id = ?1",
@@ -370,7 +350,6 @@ mod tests {
         assert_eq!(is_initial, 1);
         assert_eq!(comment_count, 2);
 
-        // comments
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM comments WHERE snapshot_id = ?1",
@@ -380,7 +359,6 @@ mod tests {
             .unwrap();
         assert_eq!(count, 2);
 
-        // FTS5 が同期されている (trigger)。trigram tokenizer なので 3 文字以上で検索。
         let fts_hits: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM comments_fts WHERE comments_fts MATCH '弾幕薄'",
@@ -450,7 +428,6 @@ mod tests {
             },
         )
         .unwrap();
-        // Local tag を 1 件混ぜておいて、再 ingest 後にも残ることを確認
         conn.execute(
             "INSERT INTO tags (video_id, name, is_locked, source) VALUES ('sm9', 'マイタグ', 0, 'local')",
             [],

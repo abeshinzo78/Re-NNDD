@@ -3,10 +3,8 @@ import { defineConfig } from 'vitest/config';
 
 const host = process.env.TAURI_DEV_HOST;
 
-// https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [sveltekit()],
-  // Tauri expects a fixed port and to fail on unavailability
   clearScreen: false,
   server: {
     port: 1420,
@@ -20,7 +18,6 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // Ignore Rust source changes; tauri-cli handles them
       ignored: ['**/src-tauri/**'],
     },
   },

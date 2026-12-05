@@ -1,44 +1,21 @@
-/**
- * Smart playlist store — saved filter conditions over the niconico
- * snapshot search.
- *
- * A smart playlist is a *recipe*, not a static list of videos. Each time
- * the user opens one we re-run the niconico Snapshot Search API with the
- * saved filter, so the result reflects the latest catalog state on
- * niconico (新着動画やランキング変動が即時反映される)。
- *
- * Persisted in localStorage. The filter shape mirrors what the UI editor
- * captures; conversion to the Snapshot Search query (with required q /
- * targets / filters / sort) happens in `filterToSearchQuery`.
- */
-
 import type { FilterClause, SearchField, SearchQuery, SearchTarget, SortSpec } from '$lib/api';
 import { createPersistedCollection } from './persistedStore';
 
 const KEY = 'nndd:smart-playlists';
 
 export type SmartPlaylistFilter = {
-  /** 自由文検索 (タイトル / タグ / コメント FTS にマッチ)。 */
   q?: string;
-  /** AND: 全タグ必須。 */
   tags?: string[];
-  /** OR: いずれかのタグを含む。 */
   tagsAny?: string[];
   uploaderId?: string;
-  /** `uploaderId` がユーザ ID かチャンネル ID か。未指定は `'user'` 扱い
-   *  (チャンネル動画を `userId` で引くと別人の結果になってしまうため)。 */
   uploaderType?: 'user' | 'channel';
   minDuration?: number;
   maxDuration?: number;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
-  /** 表示件数上限。 */
   limit?: number;
 };
 
-/** Online (Snapshot Search) で許可される sortBy ラベルの集合。
- *  旧実装 (ローカルライブラリ向け) の `downloaded_at` / `title` /
- *  `play_count` / `last_played_at` / `random` は除外済み。 */
 export const ONLINE_SORT_BY_VALUES = [
   'posted_at',
   'view_count',
@@ -56,7 +33,6 @@ export function isOnlineSortBy(v: string | undefined): v is OnlineSortBy {
 export type SmartPlaylist = {
   id: string;
   name: string;
-  /** 任意の備考。 */
   description?: string;
   createdAt: number;
   updatedAt: number;
@@ -132,10 +108,6 @@ export function deleteSmartPlaylist(id: string): boolean {
   return true;
 }
 
-/** Strip empty / invalid values so the resulting filter is round-trippable.
- *  旧実装のローカル専用 sortBy ラベル (`downloaded_at`/`title`/`play_count`/
- *  `last_played_at`/`random`) が混入していた場合はオンライン互換が無いので
- *  ここで黙って drop し、`filterToSearchQuery` 側のデフォルトに任せる。 */
 export function normalizeFilter(f: SmartPlaylistFilter): SmartPlaylistFilter {
   const out: SmartPlaylistFilter = {};
   if (f.q && f.q.trim()) out.q = f.q.trim();
@@ -149,7 +121,6 @@ export function normalizeFilter(f: SmartPlaylistFilter): SmartPlaylistFilter {
   }
   if (f.uploaderId && f.uploaderId.trim()) {
     out.uploaderId = f.uploaderId.trim();
-    // 種別は uploaderId とセットでのみ意味を持つ。
     if (f.uploaderType === 'channel' || f.uploaderType === 'user')
       out.uploaderType = f.uploaderType;
   }
@@ -164,7 +135,6 @@ export function normalizeFilter(f: SmartPlaylistFilter): SmartPlaylistFilter {
   return out;
 }
 
-/** Smart playlist の sortBy ラベルを Snapshot Search の field 名へ。 */
 function mapSortFieldToSearch(sortBy?: string): SearchField | null {
   switch (sortBy) {
     case 'posted_at':
@@ -182,29 +152,10 @@ function mapSortFieldToSearch(sortBy?: string): SearchField | null {
   }
 }
 
-/** Snapshot Search の `_sort` は必須パラメータ。明示指定が無い (もしくは
- *  旧ローカル専用ラベルが残っている) 場合のフォールバック値。 */
 const DEFAULT_SORT: SortSpec = { field: 'viewCounter', direction: 'desc' };
 
-/** Snapshot Search が許す最大件数 (1 リクエスト)。サーバ側で固定値。 */
 const SEARCH_MAX_LIMIT = 100;
 
-/** Smart playlist filter を Snapshot Search の SearchQuery へ変換する。
- *
- *  Snapshot Search は `q` 必須 / `targets` 必須なので、ユーザ入力に
- *  応じて妥当なデフォルトを組み立てる:
- *   - キーワードがあれば: targets=[title,tags] でフリーワード検索
- *   - キーワードが無くタグ AND がある: 1 つ目のタグを q に、tagsExact で
- *     完全一致。残りのタグは filters[tagsExact][0] として AND。
- *   - キーワードが無くタグ OR のみある: タグを " OR " で連結し
- *     targets=[tagsExact] で投げる (snapshot search の q 構文に OR 演算子あり)
- *   - 何も無い: 空文字を返す呼び出し側が「条件無しの smart playlist は
- *     online 検索不可」とエラーにする
- *
- *  Snapshot Search の `_sort` は必須なので、ユーザ未指定 / 旧ローカル
- *  専用ラベル (`downloaded_at` 等) が残っていた場合でも `viewCounter desc`
- *  にフォールバックして必ず付与する (空送信だとサーバ 400)。
- */
 export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
   const q = (f.q ?? '').trim();
   const andTags = (f.tags ?? []).filter((t) => t.length > 0);
@@ -217,27 +168,21 @@ export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
   if (q) {
     searchQ = q;
     targets = ['title', 'tags'];
-    // キーワード + AND タグは、タグを `tagsExact eq` フィルタで足す。
     for (const t of andTags) {
       filters.push({ field: 'tagsExact', op: 'eq', value: t });
     }
   } else if (andTags.length > 0) {
-    // タグ AND のみ。先頭タグを q (targets=tagsExact)、残りは filter で AND。
     searchQ = andTags[0];
     targets = ['tagsExact'];
     for (const t of andTags.slice(1)) {
       filters.push({ field: 'tagsExact', op: 'eq', value: t });
     }
   } else if (orTags.length > 0) {
-    // タグ OR のみ。 q の OR 構文を使う。
     searchQ = orTags.join(' OR ');
     targets = ['tagsExact'];
   }
-  // 何も無い場合は searchQ='' のまま返す → 呼び出し側がエラー表示。
 
   if (f.uploaderId) {
-    // チャンネル投稿は userId では引けない (別名前空間)。取り込み時に
-    // uploader_type=channel と分かっているものは channelId で絞る。
     const field: SearchField = f.uploaderType === 'channel' ? 'channelId' : 'userId';
     filters.push({ field, op: 'eq', value: f.uploaderId });
   }
@@ -284,7 +229,6 @@ export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
   };
 }
 
-/** Render a short human-readable summary of the filter, e.g. for cards. */
 export function summarizeFilter(f: SmartPlaylistFilter): string {
   const parts: string[] = [];
   if (f.q) parts.push(`"${f.q}"`);

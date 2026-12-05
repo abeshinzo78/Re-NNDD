@@ -1,27 +1,12 @@
-// 動画説明文（niconico の APIが返す HTML）を `{@html}` で描画する前に通す
-// 軽量サニタイザ。
-//
-// 動機: 説明文には作者がリンク (`<a>`)、改行 (`<br>`)、太字 (`<b>`/`<strong>`)、
-// 文字色 (`<font color>`) など軽い装飾を埋めることが多いので、まるごと
-// テキスト化するのは惜しい。が、`<img onerror>` や `<script>` を素通しに
-// すると Tauri 環境で任意 invoke を呼ばれて PC のファイルを消されかねない
-// ので、許可リスト方式で書き直す。
-//
-// DOMPurify を入れる手もあるが、依存を増やしたくないので必要十分な
-// 自前実装でカバーする。
-
 const ALLOWED_TAGS = new Set(['A', 'B', 'BR', 'EM', 'FONT', 'I', 'P', 'S', 'SPAN', 'STRONG', 'U']);
 
-// タグごとに許可する属性。値は別途バリデートする。
 const ALLOWED_ATTRS: Record<string, ReadonlySet<string>> = {
   A: new Set(['href']),
   FONT: new Set(['color']),
 };
 
 const SAFE_URL_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
-// `#1:23` のような時刻アンカーは niconico の説明欄でよく使われる。
 function isSafeRelativeHref(href: string): boolean {
-  // ハッシュリンク・サイト相対 (`/watch/sm...`) は許可。
   return href.startsWith('#') || href.startsWith('/');
 }
 
@@ -37,8 +22,6 @@ function isSafeHref(href: string): boolean {
   }
 }
 
-// `red` `var(--theme-surface-2)` `var(--theme-surface-2)` `rgb(0,0,0)` のみ許可（CSS 式注入を避けるため
-// `expression(`、`url(`、改行などは弾く）。
 function isSafeColor(value: string): boolean {
   const v = value.trim();
   if (v.length === 0 || v.length > 32) return false;
@@ -52,13 +35,11 @@ function sanitizeNode(node: Node, out: Node, doc: Document): void {
       continue;
     }
     if (child.nodeType !== Node.ELEMENT_NODE) {
-      // コメント・処理命令などは捨てる。
       continue;
     }
     const el = child as Element;
     const tag = el.tagName.toUpperCase();
     if (!ALLOWED_TAGS.has(tag)) {
-      // タグごと捨てるが中身のテキストは活かしたいので再帰だけする。
       sanitizeNode(el, out, doc);
       continue;
     }
@@ -72,8 +53,6 @@ function sanitizeNode(node: Node, out: Node, doc: Document): void {
         if (tag === 'A' && name === 'href') {
           if (!isSafeHref(value)) continue;
           replacement.setAttribute('href', value);
-          // 外部リンクは新規タブ。`opener` を渡さないことで XSS 経由の
-          // window.opener 攻撃を遮断。
           replacement.setAttribute('rel', 'noopener noreferrer');
           replacement.setAttribute('target', '_blank');
         } else if (tag === 'FONT' && name === 'color') {
@@ -87,15 +66,6 @@ function sanitizeNode(node: Node, out: Node, doc: Document): void {
   }
 }
 
-/**
- * 信頼できない HTML 文字列を、許可リスト方式でサニタイズした HTML 文字列に
- * 変換する。`{@html}` に渡しても XSS にならないことを目標に書いてある。
- *
- * SSR 中（DOMParser が無い）は全文字をエンティティ化して安全な
- * プレーンテキストに倒す（`<[^>]*>` のような単発正規表現で剥がそうと
- * すると `<<script>script>` のような入れ子で 1 段だけ消えて残りが
- * 復活する CodeQL の "incomplete multi-character sanitization" にハマる）。
- */
 export function sanitizeDescriptionHtml(input: string | null | undefined): string {
   if (!input) return '';
   if (typeof DOMParser === 'undefined') {

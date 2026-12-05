@@ -13,7 +13,6 @@
   } from '$lib/stores/playbackQueue';
 
   type Props = {
-    /** 表示中の動画 ID。キューに無ければバナーは出ない。 */
     videoId: string;
   };
 

@@ -1,9 +1,3 @@
-//! `settings` テーブルへの key-value アクセス。
-//!
-//! - 値は文字列で保存。型は呼び出し側 (フロント) でパースする。
-//! - 既定値はフロント側 (`stores/settings.ts`) で定義。DB に未登録なら未指定として扱う。
-//! - 全件取得は HashMap で返す。フロントは起動時に 1 回読んで in-memory にキャッシュ。
-
 use std::collections::HashMap;
 
 use rusqlite::{params, Connection, OptionalExtension};

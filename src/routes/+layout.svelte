@@ -14,11 +14,6 @@
 
   onMount(() => {
     installConsoleBridge();
-    // プラグインホストの bootstrap は loadSettings 成功後にのみ走らせる
-    // (Codex review r3297741199: loadSettings 失敗時に default の
-    // `plugins.enabled=true` で fall back されると、ユーザが OFF にしていた
-    // セッションでもプラグインが load されキルスイッチが破られる)。
-    // 失敗時は fail-closed — プラグインを一切ロードしない。
     void (async () => {
       try {
         await loadSettings();
@@ -46,13 +41,7 @@
     { href: '/settings', label: '設定' },
   ];
 
-  // プラグイン寄与ナビは built-in の後ろに append。プラグイン未インストール
-  // 時は pluginNavEntries() が [] を返すので、DOM はプラグイン機構導入前と
-  // 完全同一になる。href 重複は keyed each の collision を引き起こすので
-  // 線形 dedup する (Codex review r3297741222)。先勝ち (built-in 優先)。
   let allSections = $derived.by(() => {
-    // .svelte ファイル内の `new Set` は svelte/prefer-svelte-reactivity が
-    // SvelteSet を要求するため、ローカルな derived 内でも SvelteSet を使う。
     const seen = new SvelteSet(sections.map((s) => s.href));
     const out = [...sections];
     for (const entry of pluginNavEntries()) {
@@ -79,13 +68,6 @@
     if (typeof document === 'undefined') return;
     document.documentElement.dataset.theme = theme;
     document.body.dataset.theme = theme;
-    // ※ localStorage への theme ミラーは settings.svelte.ts 内の
-    //   loadSettings / setSetting / resetSetting で行う (DB 書き込み
-    //   成功後にのみ反映する設計)。ここから書くと:
-    //   - 起動時の def.default 'dark' で classic 設定を上書きする
-    //   - setSetting の DB write 失敗時にも localStorage を更新する
-    //   といった DB <-> localStorage 乖離の原因となる
-    //   (codex review r3293692947 / r3293692949 / r3293708194)。
   });
 </script>
 
@@ -109,8 +91,6 @@
 </div>
 
 <MiniPlayer />
-<!-- プラグイン機構の共通 UI。Toast はプラグイン無効時も 0 件で出ない。
-     CommandPalette は Ctrl/⌘+K で開く。 -->
 <Toast />
 <CommandPalette />
 
@@ -166,23 +146,17 @@
     --theme-nav-hover: #1f1f1f;
     --theme-nav-active: #2a2a2a;
     --theme-content-bg: var(--theme-bg-gradient);
-    /* 半透明オーバレイ (サムネ上の duration/resolution など)
-       と、その上に乗せる文字色。dark/classic 共通で白文字 + 暗色背景。 */
     --theme-overlay-strong: rgba(0, 0, 0, 0.78);
     --theme-overlay-medium: rgba(0, 0, 0, 0.55);
     --theme-overlay-soft: rgba(0, 0, 0, 0.4);
     --theme-on-overlay: #ffffff;
     --theme-on-overlay-muted: rgba(255, 255, 255, 0.78);
-    /* アクセント (青ボタンなど) の上に乗る文字色。常に白に近い色。 */
     --theme-accent-fg: #ffffff;
-    /* ポップアップ/ドロップダウンメニューの影。dark は黒影で OK。 */
     --theme-menu-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
     --theme-menu-shadow-strong: 0 10px 32px rgba(0, 0, 0, 0.55);
-    /* ランキング1/2/3位メダル色 (dark 向き) */
     --theme-medal-gold: #ffd700;
     --theme-medal-silver: #c0c0c0;
     --theme-medal-bronze: #cd7f32;
-    /* 選択範囲とフォーカスリング */
     --theme-selection-bg: rgba(37, 99, 235, 0.45);
     --theme-focus-ring: rgba(37, 99, 235, 0.6);
   }
@@ -234,20 +208,14 @@
     --theme-nav-hover: #ededed;
     --theme-nav-active: #e3e3e3;
     --theme-content-bg: var(--theme-bg-gradient);
-    /* 半透明オーバレイは classic でも darkness を維持 (サムネ上の duration
-       バッジは映像の上に乗るので白文字 + 暗色背景でないと読めない)。
-       ただし軽量化 (0.78 → 0.65) して classic の柔らかな雰囲気と整合。 */
     --theme-overlay-strong: rgba(0, 0, 0, 0.65);
     --theme-overlay-medium: rgba(0, 0, 0, 0.45);
     --theme-overlay-soft: rgba(0, 0, 0, 0.3);
     --theme-on-overlay: #ffffff;
     --theme-on-overlay-muted: rgba(255, 255, 255, 0.85);
-    /* アクセント (#4b7db8) の上は白文字でコントラスト十分 (≥4.5)。 */
     --theme-accent-fg: #ffffff;
-    /* light テーマでは強い黒影が浮くので弱めに茶系の柔らかい影。 */
     --theme-menu-shadow: 0 4px 12px rgba(75, 55, 34, 0.18);
     --theme-menu-shadow-strong: 0 8px 24px rgba(75, 55, 34, 0.22);
-    /* メダル色: 明背景向きにトーン調整 (シルバーが見えない問題への対処)。 */
     --theme-medal-gold: #b8860b;
     --theme-medal-silver: #808080;
     --theme-medal-bronze: #8b4513;
@@ -281,21 +249,14 @@
   :global(textarea) {
     font: inherit;
   }
-  /* テーマ追従の選択範囲色 (Safari/WebKit/Chrome 共通)。dark/classic
-     のどちらでも自分のアクセント色で控えめに塗る。 */
   :global(::selection) {
     background: var(--theme-selection-bg);
     color: var(--theme-text);
   }
-  /* キーボードフォーカスリング。マウスクリック時 (\:focus) は出さず
-     :focus-visible (Tab 等) でのみ表示。outline:none で潰してる箇所が
-     多いので、box-shadow ベースで横断的に効かせる。 */
   :global(:focus-visible) {
     outline: 2px solid var(--theme-focus-ring);
     outline-offset: 2px;
   }
-  /* スクロールバーのテーマ追従。classic は OS デフォルトだと暗バーが
-     出てちぐはぐになる。トラックは透明、サムだけ色付け。 */
   :global(*::-webkit-scrollbar) {
     width: 12px;
     height: 12px;
@@ -314,7 +275,6 @@
     background-clip: padding-box;
     border: 3px solid transparent;
   }
-  /* Firefox */
   :global(*) {
     scrollbar-color: var(--theme-border-strong) transparent;
   }
@@ -386,12 +346,6 @@
 
   .content {
     overflow: auto;
-    /* 再生中に関連動画の遅延ロードでページ高さが伸び縮みすると、
-       scrollbar の出現/消失で .content の幅が ~15px 変動する。
-       width: 100% の <video> はそれに追従して縦も 16:9 で縮むため、
-       コンテンツ高 → scrollbar 状態 が振動して UI がガタつく原因に
-       なる。`stable` で常時 scrollbar 分の領域を確保し、scrollbar
-       のトグルで幅が変動しないようにする。 */
     scrollbar-gutter: stable;
     padding: 24px;
     background: var(--theme-content-bg);

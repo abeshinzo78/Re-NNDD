@@ -1,18 +1,5 @@
-//! DTOs for the niconico Snapshot Search API v2.
-//!
-//! Specification: <https://site.nicovideo.jp/search-api-docs/snapshot>
-//!
-//! These are wire-format types. Persistence-domain types live under
-//! `library/`; conversion happens at the boundary (not yet implemented in
-//! Phase 1.0).
-
 use serde::{Deserialize, Serialize};
 
-/// Snapshot Search v2 request.
-///
-/// Validation (offset ≤ 100_000, limit ≤ 100, q non-empty, targets non-empty)
-/// is enforced by [`SearchApi::search`](crate::api::search::SearchApi::search) before
-/// the HTTP call to keep the API server from rejecting predictable mistakes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub q: String,
@@ -54,7 +41,6 @@ impl SearchQuery {
     }
 }
 
-/// Search target field. `targets=` parameter values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SearchTarget {
@@ -75,7 +61,6 @@ impl SearchTarget {
     }
 }
 
-/// Selectable / sortable / filterable response field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SearchField {
@@ -128,11 +113,9 @@ impl SearchField {
     }
 }
 
-/// Filter operator. Maps to `filters[field][op]=value` form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FilterOp {
-    /// Exact match. Encodes as `filters[field][0]=value`.
     Eq,
     Gt,
     Gte,
@@ -141,7 +124,6 @@ pub enum FilterOp {
 }
 
 impl FilterOp {
-    /// Index/key fragment used inside `filters[field][...]`.
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::Eq => "0",
@@ -174,7 +156,6 @@ pub struct SortSpec {
 }
 
 impl SortSpec {
-    /// Wire format: `+fieldName` (asc) or `-fieldName` (desc).
     pub fn to_param(&self) -> String {
         let prefix = match self.direction {
             SortDirection::Asc => '+',
@@ -184,7 +165,6 @@ impl SortSpec {
     }
 }
 
-/// Snapshot Search v2 response envelope.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResponse {
     pub meta: SearchMeta,
@@ -201,15 +181,12 @@ pub struct SearchMeta {
     )]
     pub total_count: Option<u64>,
     pub id: String,
-    /// Present on error responses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
 }
 
-/// One row from the `data` array. Fields are all optional — the server only
-/// returns those requested via `fields=`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {

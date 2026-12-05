@@ -1,12 +1,3 @@
-//! `download_queue` テーブルの CRUD。
-//!
-//! Phase 1.2 段階1 の骨組み。実 DL ワーカーはまだ無く、UI からキューを覗いて
-//! 追加/キャンセルできる状態を作るまでが本モジュールの責務。
-//!
-//! status enum: `"pending"` / `"downloading"` / `"done"` / `"error"` / `"paused"`
-//! - `cancel` は行を物理削除する（`"cancelled"` ステータスは持たない）
-//! - 完了行（done/error）は `clear_finished` で一括掃除できる
-
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -47,8 +38,6 @@ const SELECT_COLS: &str =
 
 use super::now_unix_secs as now_unix;
 
-/// 新規ジョブを enqueue。`scheduled_at` が `Some` なら予約 DL。
-/// 同じ `video_id` の再 enqueue は許可する（ユーザが意図的に再取得する場合）。
 pub fn enqueue(
     conn: &Connection,
     video_id: &str,
@@ -75,7 +64,6 @@ pub fn get_by_id(conn: &Connection, id: i64) -> Result<Option<DownloadQueueItem>
     Ok(row)
 }
 
-/// `SELECT_COLS FROM download_queue {tail}` を実行してパースする。
 fn select_queue_rows(
     conn: &Connection,
     tail: &str,
@@ -87,14 +75,10 @@ fn select_queue_rows(
     Ok(rows)
 }
 
-/// 全件、新しい順（id desc）。UI 側はキャンセル済み以外の履歴も含めて表示する。
 pub fn list_all(conn: &Connection) -> Result<Vec<DownloadQueueItem>, LibraryError> {
     select_queue_rows(conn, "ORDER BY id DESC")
 }
 
-/// ワーカが拾うべき次の候補を、scheduled_at の早い順 → id 順で返す。
-/// `paused` はワーカが拾うべき対象ではないので含めない（手動再開で `pending`
-/// に戻ったタイミングで再びここに乗る）。
 pub fn list_pending(conn: &Connection) -> Result<Vec<DownloadQueueItem>, LibraryError> {
     select_queue_rows(
         conn,
@@ -102,8 +86,6 @@ pub fn list_pending(conn: &Connection) -> Result<Vec<DownloadQueueItem>, Library
     )
 }
 
-/// status を遷移させる。`"downloading"` 遷移時は started_at を、`"done"` 遷移
-/// 時は finished_at を必ず埋める。
 pub fn mark_status(conn: &Connection, id: i64, status: &str) -> Result<usize, LibraryError> {
     let now = now_unix();
     let updated = match status {
@@ -125,7 +107,6 @@ pub fn mark_status(conn: &Connection, id: i64, status: &str) -> Result<usize, Li
     Ok(updated)
 }
 
-/// 進捗 0.0..=1.0 を更新。範囲外はクランプ。
 pub fn update_progress(conn: &Connection, id: i64, progress: f64) -> Result<usize, LibraryError> {
     let p = progress.clamp(0.0, 1.0);
     let updated = conn.execute(
@@ -152,13 +133,10 @@ pub fn increment_retry(conn: &Connection, id: i64) -> Result<usize, LibraryError
     )?)
 }
 
-/// 行を物理削除。pending / downloading / paused / done / error いずれでも消す。
-/// 実行中ジョブの停止判断は呼び出し側（ワーカ）の責務。
 pub fn cancel(conn: &Connection, id: i64) -> Result<usize, LibraryError> {
     Ok(conn.execute("DELETE FROM download_queue WHERE id = ?1", params![id])?)
 }
 
-/// 完了/失敗の行を一括掃除。pending / downloading / paused は残す。
 pub fn clear_finished(conn: &Connection) -> Result<usize, LibraryError> {
     Ok(conn.execute(
         "DELETE FROM download_queue WHERE status IN ('done', 'error')",
@@ -291,16 +269,13 @@ mod tests {
         let conn = setup();
         let a = enqueue(&conn, "sm1", Some(200)).unwrap();
         let b = enqueue(&conn, "sm2", Some(100)).unwrap();
-        let c = enqueue(&conn, "sm3", None).unwrap(); // no schedule → 0
+        let c = enqueue(&conn, "sm3", None).unwrap();
         let d = enqueue(&conn, "sm4", Some(300)).unwrap();
-        // d を done に
         mark_status(&conn, d.id, "done").unwrap();
-        // a を paused に（list_pending では拾わない）
         mark_status(&conn, a.id, "paused").unwrap();
 
         let pending = list_pending(&conn).unwrap();
         let ids: Vec<i64> = pending.iter().map(|i| i.id).collect();
-        // c (scheduled 0/null) → b (100) — d (done) と a (paused) は除外
         assert_eq!(ids, vec![c.id, b.id]);
     }
 

@@ -1,22 +1,3 @@
-//! アップデートで入れた yt-dlp が、アプリ本体の DL 経路でそのまま使えることの確認。
-//!
-//! [`ytdlp_update_live`](../ytdlp_update_live.rs) が「最新版を落として動かす」
-//! ところまでを見るのに対して、こちらはその成果物を
-//! [`downloader::ytdlp::download`] に食わせて、実際に niconico から 1 本
-//! 落とせるところまでを通す。アップデート追従が「版が上がるだけ」で終わらず
-//! 「上がった版でちゃんと DL できる」ことまで担保するのが目的。
-//!
-//! 実行には niconico の `user_session` Cookie が要る。資格情報をリポジトリに
-//! 置かないため環境変数から受け取り、未設定ならスキップする。
-//!
-//! ```sh
-//! NNDD_TEST_COOKIE='user_session=user_session_...' \
-//!   cargo test --test ytdlp_niconico_live -- --ignored --nocapture
-//! ```
-//!
-//! 任意で `NNDD_TEST_YTDLP` に既存バイナリのパスを渡すと DL を省略できる。
-//! `NNDD_TEST_VIDEO` で対象動画を差し替えられる (既定は sm9)。
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
@@ -26,7 +7,6 @@ use nndd_next_lib::downloader::ytdlp_update::{
 };
 use nndd_next_lib::downloader::{tools, ytdlp};
 
-/// アップデート機能と同じ手順で最新の yt-dlp を用意する。
 async fn install_latest_ytdlp(dir: &std::path::Path) -> PathBuf {
     if let Some(existing) = std::env::var_os("NNDD_TEST_YTDLP") {
         let p = PathBuf::from(existing);
@@ -42,8 +22,6 @@ async fn install_latest_ytdlp(dir: &std::path::Path) -> PathBuf {
         .latest_release(UpdateChannel::Stable)
         .await
         .expect("latest release");
-    // `tools::resolve` が拾える名前 (`yt-dlp` / `yt-dlp.exe`) で置くこと。
-    // 資産名 (`yt-dlp_linux` 等) のままでは PATH 探索に引っかからない。
     let dest = dir.join(tools::exe_file_name("yt-dlp"));
     let expected = client.expected_sha256(&info).await;
     let got = client
@@ -83,9 +61,6 @@ async fn updated_ytdlp_downloads_a_niconico_video() {
         .await
         .expect("--version");
 
-    // アプリは `tools::ytdlp()` 経由で実行ファイルを解決する。ここでは
-    // AppHandle が無いので PATH 解決に載せて、同じ関数から拾わせる。
-    // (`app` 無しの解決はキャッシュされない契約なので、PATH の差し替えが効く)
     let installed_dir = installed
         .parent()
         .map(PathBuf::from)
@@ -105,9 +80,6 @@ async fn updated_ytdlp_downloads_a_niconico_video() {
         tools::BinarySource::SystemPath,
         "用意した yt-dlp が解決されていない: {resolved:?}"
     );
-    // mp4 マージに ffmpeg が要る。前提が崩れているなら DL 失敗より先に判る
-    // ようにしておく。`command` は `--ffmpeg-location` にそのまま渡るので、
-    // 実在するパスであることまで見る。
     let ff = tools::ffmpeg(None);
     assert!(
         !matches!(ff.source, tools::BinarySource::NotFound),
@@ -127,7 +99,6 @@ async fn updated_ytdlp_downloads_a_niconico_video() {
     let mut seen: Vec<f64> = Vec::new();
     let result = ytdlp::download(None, &url, &out, Some(cookie), |p| seen.push(p)).await;
 
-    // PATH は元に戻してから assert する (失敗しても後続に影響させない)。
     match old_path {
         Some(p) => std::env::set_var("PATH", p),
         None => std::env::remove_var("PATH"),
@@ -143,7 +114,6 @@ async fn updated_ytdlp_downloads_a_niconico_video() {
             .unwrap_or(0)
     );
 
-    // ライブラリ取り込み (`commands.rs`) が参照するファイルが揃っていること。
     assert!(result.video_path.is_file(), "video.mp4 が無い");
     assert!(
         std::fs::metadata(&result.video_path).expect("stat").len() > 100_000,
@@ -158,13 +128,11 @@ async fn updated_ytdlp_downloads_a_niconico_video() {
     assert!(result.thumbnail_path.is_some(), "サムネイルが無い");
     assert!(result.description_path.is_some(), "説明文が無い");
 
-    // Cookie ファイルは DL 後に消えていること (資格情報を残さない)。
     assert!(
         !out.join(".cookies.txt").exists(),
         "一時 Cookie ファイルが残っている"
     );
 
-    // 進捗が 0.0..=1.0 で単調に増えて 1.0 近くまで行くこと。
     assert!(!seen.is_empty(), "進捗が 1 度も来ていない");
     assert!(
         seen.iter().all(|p| (0.0..=1.0).contains(p)),

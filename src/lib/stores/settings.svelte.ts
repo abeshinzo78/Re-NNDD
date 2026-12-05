@@ -1,42 +1,21 @@
-// アプリ設定。Rust 側 `settings` テーブルに永続化。
-// 値は KV (string-string)、型は JS 側でパース。
-//
-// 既定値はこのファイルで一元管理。DB に未登録 = 既定値、と扱う。
-//
-// 起動時に `loadSettings()` を 1 回呼んで in-memory に load しておけば、
-// 各画面は同期的に値を読める。書き換えは `setSetting(key, value)` で
-// in-memory 即時更新 + DB 永続化を非同期で行う。
-
 import { SvelteSet } from 'svelte/reactivity';
 import { deleteSettingRaw, getSettings, setSettingRaw } from '$lib/api';
 
-// ----- 設定キー定義 -----
-
 export type SettingDef<T> = {
   key: string;
-  /** UI ラベル */
   label: string;
-  /** 説明文 (optional) */
   description?: string;
-  /** UI セクション */
   section: 'playback' | 'comment' | 'niconico' | 'download' | 'library' | 'appearance' | 'advanced';
-  /** 既定値 */
   default: T;
-  /** UI コントロールの型 */
   kind: 'bool' | 'number' | 'select' | 'text';
-  /** select の選択肢 (kind='select' のとき) */
   options?: { value: string; label: string }[];
-  /** number の min/max/step */
   min?: number;
   max?: number;
   step?: number;
-  /** UI 並び順 */
   order: number;
 };
 
-// 設定一覧 (順序が UI 表示順)
 export const SETTING_DEFS = [
-  // === 再生 ===
   {
     key: 'playback.resume_enabled',
     label: '続きから再生',
@@ -132,7 +111,6 @@ export const SETTING_DEFS = [
     order: 50,
   },
 
-  // === コメント ===
   {
     key: 'comment.default_enabled',
     label: 'コメ初期表示',
@@ -155,8 +133,6 @@ export const SETTING_DEFS = [
     order: 20,
   },
 
-  // === ニコニコ連携 (オプション) ===
-  // ニコニコの API を使う追加機能。どれも既定は OFF (OFF なら従来どおりの挙動)。
   {
     key: 'ng.niconico_import_enabled',
     label: 'ニコニコの NG 設定を取り込む',
@@ -197,7 +173,6 @@ export const SETTING_DEFS = [
     order: 40,
   },
 
-  // === ダウンロード ===
   {
     key: 'download.parallelism',
     label: '並列ダウンロード数',
@@ -226,9 +201,6 @@ export const SETTING_DEFS = [
     ],
     order: 20,
   },
-  // --- yt-dlp のアップデート追従 ---
-  // キーは Rust 側 `downloader::ytdlp_update` の KEY_* と対。片方だけ変えると
-  // 起動時の自動チェックと設定画面が別の値を見に行くので必ず揃えること。
   {
     key: 'ytdlp.update_channel',
     label: 'yt-dlp の追従チャンネル',
@@ -261,7 +233,6 @@ export const SETTING_DEFS = [
     order: 50,
   },
 
-  // === ライブラリ ===
   {
     key: 'library.default_view',
     label: '表示モード',
@@ -289,7 +260,6 @@ export const SETTING_DEFS = [
     order: 20,
   },
 
-  // === 外観 ===
   {
     key: 'appearance.theme',
     label: 'テーマ',
@@ -313,7 +283,6 @@ export const SETTING_DEFS = [
     order: 20,
   },
 
-  // === 高度な設定 ===
   {
     key: 'advanced.log_level',
     label: 'ログレベル',
@@ -330,9 +299,6 @@ export const SETTING_DEFS = [
     ],
     order: 10,
   },
-  // プラグイン機構のマスターキルスイッチ。OFF にすると bootstrapPluginHost()
-  // が即 return し、有効化されているプラグインも一切ロードされない (=
-  // プラグイン機構導入前と完全に同一の挙動になる)。再起動不要 (次回起動から効く)。
   {
     key: 'plugins.enabled',
     label: 'プラグイン機構を有効にする',
@@ -346,16 +312,10 @@ export const SETTING_DEFS = [
 
 export type SettingKey = (typeof SETTING_DEFS)[number]['key'];
 
-// ----- in-memory state (Svelte 5 runes) -----
-
 const cache = $state<Record<string, string>>({});
 let loaded = false;
 let loadPromise: Promise<void> | null = null;
 
-// app.html の sync 初期化が data-theme を読む localStorage キー。
-// `setSetting` (DB write 成功時) と `resetSetting` (DB delete 成功時)、
-// および `loadSettings` (DB load 完了時) からのみ更新する。
-// layout.svelte の $effect からは書かない (= DB との乖離を防ぐ)。
 const LS_THEME_KEY = 'appearance.theme';
 
 function syncThemeToLocalStorage(value: string | null): void {
@@ -370,14 +330,6 @@ function syncThemeToLocalStorage(value: string | null): void {
   }
 }
 
-// 起動直後にローカルストレージから theme だけ先行シードしておく。
-// loadSettings() は Tauri invoke で非同期、それを待つあいだに $derived の
-// theme が def.default ('dark') を返してしまい、せっかく app.html の sync
-// script が data-theme をクラシックに揃えても layout の $effect が一過性に
-// 'dark' で上書きする (classic → dark → classic の FOUC)。
-// 永続化は DB が正だが、表示の整合のためにここでもキャッシュを温める。
-// `loadSettings()` 完了時に DB 値で上書きされ、DB に無ければ後段で削除する
-// (= DB が空 = default を採用、を尊重)。
 const seededKeys = new SvelteSet<string>();
 if (typeof globalThis !== 'undefined') {
   const ls = (globalThis as unknown as { localStorage?: Storage }).localStorage;
@@ -401,21 +353,12 @@ export function loadSettings(): Promise<void> {
       const all = await getSettings();
       for (const k of Object.keys(all)) {
         cache[k] = all[k];
-        // DB が canonical を返したので seed フラグはクリア。
         seededKeys.delete(k);
       }
-      // DB に無い (= default を使う semantics) のに localStorage seed で
-      // cache に残っている値は削除する。新規プロファイル / DB リセット /
-      // 別 DB のインポート後で localStorage だけ古い値が残っているケース
-      // で、seed が永続的に残って DB と乖離する問題を防ぐ
-      // (codex review r3293708193)。
       for (const k of seededKeys) {
         delete cache[k];
       }
       seededKeys.clear();
-      // DB の真値を localStorage にも反映 (次回起動の app.html sync 用)。
-      // DB に theme が無ければ localStorage も消す (= default 'dark' で
-      // bootstrap される)。
       syncThemeToLocalStorage(all[LS_THEME_KEY] ?? null);
     } finally {
       loaded = true;
@@ -446,7 +389,6 @@ function parseValue(def: SettingDef<unknown>, raw: string | undefined): unknown 
   }
 }
 
-/** 値を取得 (in-memory cache から)。未ロードでも default を返す。 */
 export function getSetting<T = unknown>(key: SettingKey): T {
   const def = defOf(key);
   if (!def) {
@@ -465,63 +407,37 @@ export function getStr(key: SettingKey): string {
   return getSetting<string>(key);
 }
 
-/** 値を保存。in-memory + DB に書く。 */
 export async function setSetting(key: SettingKey, value: unknown): Promise<void> {
   const raw = String(value);
   cache[key] = raw;
   await setSettingRaw(key, raw);
-  // DB 書き込みが成功してから localStorage に反映する。await 前に
-  // ミラーすると、DB エラーで失敗した値を次回起動時に app.html sync が
-  // 拾って、DB と乖離した状態で起動してしまう (codex review r3293708194)。
   if (key === LS_THEME_KEY) syncThemeToLocalStorage(raw);
 }
 
-/** 既定値に戻す (DB 行削除)。`resetRawSetting` と処理は同一 (SettingKey は
- *  string の部分型なのでそのまま委譲できる)。型付き公開 API として残す。 */
 export async function resetSetting(key: SettingKey): Promise<void> {
   await resetRawSetting(key);
 }
 
-/** Svelte 内で reactivity に使えるラッパ。`$derived(get(key))` で値を読める。 */
 export function get(key: SettingKey): unknown {
-  // cache 自体が $state なのでアクセスすればトラックされる
   return parseValue(defOf(key)!, cache[key]);
 }
 
-// ----- プラグイン設定用の Raw アクセサ -----
-//
-// プラグインが `ctx.settings.register({key: 'plugin:<id>:foo', ...})` で
-// 登録した設定項目を、設定画面の組込み UI から編集できるようにするための
-// 低レベル API。`SettingKey` 制約をバイパスするので呼び出し元の責務は
-// 「キーが安全な名前空間 (plugin:<id>:*) であること」の確認。
-//
-// `SETTING_DEFS` 由来のキー (例: 'playback.autoplay') は通常 `getBool` 系
-// 経由でアクセスするべきだが、ここを通すのも禁止していない (互換性のため)。
-
-/** 生キーで値を取得。未登録なら undefined。値は文字列のまま。 */
 export function getRawSetting(key: string): string | undefined {
-  // cache に直アクセス。reactive 追跡したいなら `get` を見ること。
-  // SETTING_DEFS 制約に縛られない汎用 getter。
   return cache[key];
 }
 
-/** 生キーで値を保存。in-memory + DB 両方に書く。 */
 export async function setRawSetting(key: string, value: string): Promise<void> {
   cache[key] = value;
   await setSettingRaw(key, value);
-  // theme は SETTING_DEFS 由来のキーなので localStorage 同期もここで拾う。
   if (key === LS_THEME_KEY) syncThemeToLocalStorage(value);
 }
 
-/** 生キーで値を削除 (default に戻す)。 */
 export async function resetRawSetting(key: string): Promise<void> {
   delete cache[key];
   await deleteSettingRaw(key);
   if (key === LS_THEME_KEY) syncThemeToLocalStorage(null);
 }
 
-/** 現在 cache されている設定キーの一覧 (= DB に書き込みのあったキー)。
- *  プラグイン設定の編集 UI が「未設定なら default を表示」を判定するときに使う。 */
 export function listRawSettingKeys(): string[] {
   return Object.keys(cache);
 }

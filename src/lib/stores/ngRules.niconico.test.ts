@@ -120,7 +120,6 @@ describe('importNiconicoNg', () => {
     const imported = rules.find((r) => r.pattern === 'SPOILER')!;
     expect(imported.note).toBe(NICONICO_NG_NOTE);
 
-    // 取り込んだ word はニコニコと同じく大文字小文字を区別せずに効く。
     const kept = filterComments(rules, [
       { content: 'this is a spoiler!' },
       { content: 'ok', userId: 'nvc:dup' },
@@ -130,7 +129,6 @@ describe('importNiconicoNg', () => {
   });
 
   it('only treats rules with the same matching semantics as duplicates', () => {
-    // 大文字小文字を区別する同じパターンの手動ルールがあっても、取り込みは別に足す。
     addNgRule({
       targetType: 'comment_body',
       matchMode: 'partial',
@@ -145,7 +143,6 @@ describe('importNiconicoNg', () => {
       duplicates: 0,
       unsupported: 0,
     });
-    // 取り込んだものと同じなら登録済み。
     expect(importNiconicoNg([{ type: 'word', source: 'SPOILER' }])).toEqual({
       added: 0,
       duplicates: 1,

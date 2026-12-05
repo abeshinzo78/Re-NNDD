@@ -15,14 +15,12 @@
   let listEl = $state<HTMLUListElement | null>(null);
   let autoScroll = $state(true);
 
-  let menuFor = $state<string | null>(null); // comment id with open menu
+  let menuFor = $state<string | null>(null);
   let menuPos = $state<{ x: number; y: number }>({ x: 0, y: 0 });
   let toast = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let menuEl: HTMLDivElement | null = $state(null);
 
-  // Keep comments sorted by vpos (defensive — server returns sorted but
-  // multiple forks can interleave).
   let sorted = $derived([...comments].sort((a, b) => a.vposMs - b.vposMs));
 
   let activeIndex = $derived.by(() => {

@@ -41,9 +41,6 @@
     subscribeQueue,
   } from '$lib/stores/playbackQueue';
 
-  // この route は **オンライン視聴専用**。ローカル再生は /library/[id] で行う。
-  // 別ルートに分けることで、ネット接続が要らないときに偶発的に niconico を
-  // 叩いてしまう事故を防ぐ。
   let payload = $state<PlaybackPayload | null>(null);
   let pending = $state(true);
   let error = $state<string | null>(null);
@@ -56,10 +53,8 @@
   let relatedVisibleCount = $state(0);
   let relatedError = $state<string | null>(null);
 
-  // シークバーのシーンサムネイル (ログイン中のみ)。
   let storyboard = $state<Storyboard | null>(null);
 
-  // コンテンツツリー (オプション機能)。
   let contentsTreeEnabled = $derived(getBool('video.contents_tree_enabled'));
   let contentsTree = $state<ContentsTree | null>(null);
   let contentsTreeLoading = $state(false);
@@ -76,7 +71,6 @@
     return `/search?q=${encodeURIComponent(tag)}&targets=tagsExact`;
   }
 
-  // シリーズの前後の動画へ。`from=series` で戻り先をシリーズにする。
   function seriesVideoHref(id: string, seriesId: number, seriesTitle: string): string {
     return `/video/${encodeURIComponent(id)}?from=series&seriesId=${seriesId}&seriesTitle=${encodeURIComponent(seriesTitle)}`;
   }
@@ -95,29 +89,17 @@
   let videoId = $derived(page.params.id ?? '');
   let theme = $derived(getStr('appearance.theme'));
   let isClassicTheme = $derived(theme === 'niconico-classic');
-  // 説明文を最初から開いた状態で出すか (設定 appearance.expand_description)。
-  // 折りたたみ自体は残すので、ユーザは展開後に手動で閉じることもできる。
   let expandDescription = $derived(getBool('appearance.expand_description'));
   let loadingFor: string | null = null;
   let loop = $state(false);
-  // ユーザが Player の loop ボタンを明示的に操作したかを記録する。
-  // true の間は後段の自動再計算 (キュー変更によるリセットなど) を抑止する。
   let loopUserSet = $state(false);
 
-  // 既定 loop 値を計算する。`always_loop` を尊重しつつ、ユーザの明示的な
-  // 連続再生操作 (URL が `?from=queue`) と「キューに後続あり」を満たす時のみ
-  // ループを抑制する。生 URL や履歴遷移で偶然キューに含まれているだけの
-  // 動画では always_loop を維持する (= bug_019 への対処)。
   function computeDefaultLoop(id: string): boolean {
     if (!getBool('playback.always_loop')) return false;
     const fromQueue = page.url.searchParams.get('from') === 'queue';
     return !(fromQueue && hasNextInQueue(id));
   }
 
-  // 「ユーザが今キュー再生中である」と確証できる時だけ forceAutoplay を返す。
-  // `?from=queue` だけでは bookmark / shared URL でも true になってしまい
-  // `playback.autoplay=false` 設定をすり抜けてしまう (codex r3283322762)。
-  // 永続キューが存在し、その index が今のページに一致する時のみ強制。
   function shouldForceAutoplay(id: string): boolean {
     if (page.url.searchParams.get('from') !== 'queue') return false;
     const q = getQueue();
@@ -125,9 +107,6 @@
     return q.items[q.index]?.videoId === id;
   }
 
-  // キューが ■ 停止 や advance で変化した時、ユーザが手動で loop を
-  // 弄っていなければ既定値を再評価する。これで「always_loop=true 設定の人が
-  // ページ滞在中にキューを止める → ループが死ぬ」を防ぐ (codex review)。
   const unsubQueueLoop = subscribeQueue(() => {
     if (loopUserSet) return;
     const id = payload?.video.id ?? videoId;
@@ -141,7 +120,6 @@
   let dragStartX = 0;
   let dragStartWidth = 0;
 
-  // Choose the back-link target based on referrer info (from query param).
   $effect(() => {
     const from = page.url.searchParams.get('from');
     if (from === 'history') {
@@ -213,8 +191,6 @@
     }
   });
 
-  // 再生開始を niconico に 1 回だけ記録する (Web プレイヤーが送る side-effect と同じ)。
-  // nvapi v4 の視聴データ取得は副作用が無いので、送らないと視聴履歴に残らない。
   let viewRecordedFor: string | null = null;
   function maybeRecordView(p: PlaybackPayload) {
     if (viewRecordedFor === p.videoId) return;
@@ -226,9 +202,6 @@
     });
   }
 
-  // ---- 再生位置のニコニコへの保存 (オプション機能) ----
-  // 規則は `positionSync.ts` (ミニプレイヤーと共通)。PiP に引き継いだ後はミニ
-  // プレイヤー側が送る。
   const positionSync = new PositionSync();
 
   function onPlaybackStarted(p: PlaybackPayload) {
@@ -244,9 +217,6 @@
     clearStoryboardRefresh();
   });
 
-  // ---- シーンサムネイル ----
-  // 画像の署名は 3 時間で切れるので、切れる少し前に取り直す (鍵が失効していれば
-  // Rust 側が視聴データを取り直す)。
   let storyboardRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   function clearStoryboardRefresh() {
@@ -290,7 +260,6 @@
     contentsTreeError = null;
     contentsTreeLoading = false;
     try {
-      // 設定と再生情報を並列取得
       const [, result] = await Promise.all([loadSettings(), preparePlayback(id)]);
       if (loadingFor !== id) return;
       loop = computeDefaultLoop(id);
@@ -298,7 +267,6 @@
       payload = result;
       pending = false;
 
-      // Record to history
       addHistory({
         videoId: result.video.id,
         title: result.video.title,
@@ -308,7 +276,6 @@
         viewCount: result.video.viewCount,
       });
 
-      // Load comments + related in parallel — video already playable.
       if (result.nvComment) {
         commentsLoading = true;
         void fetchVideoComments(result.nvComment)
@@ -326,14 +293,12 @@
 
       positionSync.reset(result.videoId, positionSyncInfoOf(result));
 
-      // シーンサムネイル: 初期のバッファリングと競合しないよう少し遅らせて取る。
       if (result.storyboardAvailable && getBool('player.storyboard_preview')) {
         setTimeout(() => {
           if (loadingFor === id) loadStoryboard(id, result);
         }, 1500);
       }
 
-      // コンテンツツリー (オプション機能): 関連動画と同じく後回しにする。
       if (getBool('video.contents_tree_enabled')) {
         contentsTreeLoading = true;
         setTimeout(() => {
@@ -351,15 +316,12 @@
         }, 3000);
       }
 
-      // Defer related-video fetch so it doesn't compete with the
-      // player's initial buffering / segment downloads.
       relatedLoading = true;
       setTimeout(() => {
         void fetchRelatedVideos(id, result.video.title, result.video.tags)
           .then((hits) => {
             if (loadingFor !== id) return;
             related = hits;
-            // Reveal cards progressively so thumbnail decode doesn't block video
             relatedVisibleCount = 0;
             const reveal = () => {
               relatedVisibleCount += 3;
@@ -394,8 +356,6 @@
     void load(videoId);
   });
 
-  // 動画 ID が変わったらキューの index を合わせる (前後遷移ボタンの判定用)。
-  // 直接 URL を打って入ってきた場合もここで同期する。
   $effect(() => {
     if (videoId) setQueueIndexByVideoId(videoId);
   });
@@ -405,7 +365,6 @@
   }
 
   function handleEnded() {
-    // 見終わった動画は 0 秒で保存する (Web プレイヤーと同じ)。
     positionSync.finished();
     if (!getBool('playback.autoplay_queue')) return;
     const q = getQueue();
@@ -432,8 +391,6 @@
     if (!getBool('playback.resume_enabled')) return 0;
     const local = readLocalResume(id);
     if (local > 0) return local;
-    // この端末に位置が無い時だけ、ニコニコ側に保存された続きの位置を使う
-    // (位置が返るのはプレミアム会員だけ)。
     if (p?.initialPlaybackSec && getBool('playback.sync_niconico_position')) {
       return p.initialPlaybackSec;
     }
@@ -453,9 +410,6 @@
     if (payload && time > 0) {
       saveResumePosition(payload.video.id, time);
     }
-    // PiP 音声引き継ぎ中 (mini が無音ロード中) は、ページ側 currentTime を
-    // 共有ストアに書き続ける。mini は引き継ぎ瞬間にこの値へシークすることで
-    // 「ロード時間ぶんの音声巻き戻し」を防ぐ。
     if (
       payload &&
       miniPlayer.active &&
@@ -483,7 +437,6 @@
     dragging = false;
   }
 
-  // DL ボタン用 state
   let dlPending = $state(false);
   let dlMsg = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
   let dlMsgTimer: ReturnType<typeof setTimeout> | null = null;
@@ -497,10 +450,7 @@
   }
   function openPipForCurrentVideo(): boolean {
     if (!payload) return false;
-    // 同じ動画で既に PiP 起動済み (音声引き継ぎ中も含む) なら何もしない。
     if (miniPlayer.active && miniPlayer.source?.videoId === payload.videoId) return false;
-    // 別動画が PiP 稼働中ならこのページの Player はマウントされていない。
-    // 再生中でない動画を PiP 化することは無いので、現在の PiP をそのまま維持する。
     if (
       miniPlayer.active &&
       !!miniPlayer.source?.videoId &&
@@ -509,21 +459,11 @@
       return false;
     }
     const vid = playerRef?.getVideo();
-    // 画質切り替えの再アタッチ中は <video> の currentTime/paused が一時的に
-    // 0/paused にリセットされる。Player の論理状態 (getCurrentTime/isPaused) を
-    // 使い、PiP 引き継ぎが先頭・一時停止で固定されてしまうのを防ぐ。
     const t = playerRef?.getCurrentTime() ?? currentTime ?? 0;
-    // 起動時点でページ側 Player が鳴っているかを掴んでおく。
-    // 鳴っている場合のみ、mini は無音ロード→引き継ぎフローを走らせる。
     const wasPlaying = vid != null && playerRef?.isPaused() === false && !vid.ended;
-    // `payload` は同一コンポーネントが /video/A → /video/B でパラ遷移した時
-    // 後から書き換わる。クロージャに `payload` を直接参照させると、PiP 再生中の
-    // 動画 A のトークン再発行が B の URL を取得してしまう。スナップショットで固める。
     const snapVideoId = payload.videoId;
     const snapHlsUrl = payload.hlsUrl;
     const snapTitle = payload.video.title;
-    // expandHref はクエリ込みで保存する。?from=history / ?from=user&uid=...
-    // のようなコンテキストを保ったまま展開時に元ページへ戻すため。
     const snapHref = page.url.pathname + (page.url.search ?? '');
     if (snapVideoId) {
       try {
@@ -532,8 +472,6 @@
         /* ignore */
       }
     }
-    // 再生位置の保存はミニプレイヤーへ引き継ぐ。このページの Player が再び再生を
-    // 始めるまで、ここからは送らない (引き継ぎ時点の古い位置で上書きしないため)。
     positionSync.saveAt(t);
     positionSync.handOff();
     miniPlayer.open({
@@ -555,11 +493,7 @@
     return true;
   }
 
-  // PiP (ミニプレイヤー) のトグル。
-  // ON: 現在の再生位置を resume に書いて miniPlayer ストアへ流し込み。
-  // OFF: 元ページに戻ってきた時点で MiniPlayer 側が自動 handoff する。
   function togglePip() {
-    // 音声引き継ぎ中 (audioOwned=false) も同じ動画なら「PiP 化済み」扱いで閉じる。
     if (miniPlayer.active && miniPlayer.source?.videoId === (payload?.videoId ?? '')) {
       miniPlayer.close();
       return;
@@ -567,17 +501,12 @@
     openPipForCurrentVideo();
   }
 
-  // 音声引き継ぎが完了するまでは、ページ側 Player を残し続けてプレースホルダに
-  // 切り替えない。これで PiP オンの瞬間に音が途切れない。
   let pipActiveForThis = $derived(
     miniPlayer.active &&
       miniPlayer.audioOwned &&
       miniPlayer.source?.videoId === (payload?.videoId ?? ''),
   );
 
-  // グローバル単一アクティブ Player 不変条件: PiP が別動画で稼働中なら、ここでも
-  // Player を絶対にマウントしない。audioOwned に関係なく排他する (引き継ぎ中も同様)。
-  // これが無いと PiP (動画 A) + ページ Player (動画 B) で二重再生になる。
   let pipActiveForOther = $derived(
     miniPlayer.active &&
       !!miniPlayer.source?.videoId &&
@@ -586,17 +515,12 @@
   let pipExpandHref = $derived(miniPlayer.expandHref || '/');
   let pipOtherTitle = $derived(miniPlayer.title || 'ミニプレイヤー');
 
-  // PiP 中はミニ側で取得済みコメの方が新しい可能性があるので、ミニ側にも反映
   $effect(() => {
     if (pipActiveForThis && payload) {
       miniPlayer.updateComments(payload.videoId, visibleComments, comments);
     }
   });
 
-  // 音声引き継ぎ中、ソース側 Player の paused 状態をストアへ反映する。
-  // ユーザが引き継ぎ完了前に停止した場合、mini はその意図を引き継ぐ
-  // (handleReadyForAudio で pause() してから acquireAudio する)。
-  // timeupdate は再生中にしか飛ばないので、独立して 200ms ポーリングする。
   $effect(() => {
     if (!payload) return;
     if (!miniPlayer.active) return;
@@ -604,7 +528,6 @@
     if (miniPlayer.source?.videoId !== payload.videoId) return;
     const id = setInterval(() => {
       const v = playerRef?.getVideo();
-      // 再アタッチ中の transient な paused を拾わないよう論理状態 (isPaused) を使う。
       if (v) miniPlayer.setSourcePaused((playerRef?.isPaused() ?? v.paused) || v.ended);
     }, 200);
     return () => clearInterval(id);
@@ -698,9 +621,6 @@
     <div class="player-row">
       <div class="player-col">
         <div class="loading-skeleton">
-          <!-- 旧 tn.smilevideo.jp は廃止済みで常に失敗していたため、現行 CDN の
-               素 URL を使い、ハッシュ付きサムネの動画は thumbFallback が
-               getthumbinfo から現行 URL を引き直す。 -->
           <img
             src={`https://nicovideo.cdn.nimg.jp/thumbnails/${videoId.replace(
               /^[a-z]+/,
@@ -1020,9 +940,6 @@
         {#if payload.video.description}
           <details open={expandDescription}>
             <summary>説明文</summary>
-            <!-- niconico API の説明文は外部入力。`{@html}` 前に許可リストで
-                 サニタイズして XSS（→ Tauri invoke 経由の任意ファイル削除など）
-                 を遮断する。 -->
             <!-- eslint-disable-next-line svelte/no-at-html-tags -->
             <p class="desc">{@html sanitizeDescriptionHtml(payload.video.description)}</p>
           </details>
@@ -1727,10 +1644,6 @@
     -webkit-box-orient: vertical;
   }
 
-  /* 
-   * 全画面表示時に裏側でレイアウト計算（特に関連動画の遅延読み込み画像など）
-   * が走って動画がガクつくのを防ぐため、プレーヤー以外を非表示にする
-   */
   .pip-placeholder {
     background: var(--theme-bg);
     border-radius: 8px;

@@ -1,17 +1,9 @@
-//! `ext.nicovideo.jp/api/getthumbinfo/{id}` — 旧来からある軽量な XML。
-//!
-//! タグ (ロック状態付き) をここから読む。watch データ (nvapi v4) より軽く、
-//! 副作用も無いので、ランキングの NG 判定のように多数の動画のタグをまとめて
-//! 取りたい時に向く。削除・非公開などは `status="fail"` で返る。
-
 use std::sync::OnceLock;
 
 use regex::Regex;
 
 use crate::api::video::html_unescape;
 
-/// `getthumbinfo` に付ける `Accept`。2026-10 時点で `application/xml` や
-/// `text/xml` だけを指定すると 406 Not Acceptable が返る (`*/*` を含めれば 200)。
 pub const ACCEPT: &str = "application/xml, text/xml, */*;q=0.8";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +13,6 @@ pub struct ThumbTag {
 }
 
 fn status_regex() -> &'static Regex {
-    // The pattern is a compile-time constant — `Regex::new` cannot fail here.
     #[allow(clippy::expect_used)]
     fn build() -> Regex {
         Regex::new(r#"<nicovideo_thumb_response[^>]*\bstatus="([a-z]+)""#)
@@ -32,7 +23,6 @@ fn status_regex() -> &'static Regex {
 }
 
 fn tags_block_regex() -> &'static Regex {
-    // The pattern is a compile-time constant — `Regex::new` cannot fail here.
     #[allow(clippy::expect_used)]
     fn build() -> Regex {
         Regex::new(r#"(?s)<tags\b([^>]*)>(.*?)</tags>"#).expect("static regex compiles")
@@ -42,7 +32,6 @@ fn tags_block_regex() -> &'static Regex {
 }
 
 fn tag_regex() -> &'static Regex {
-    // The pattern is a compile-time constant — `Regex::new` cannot fail here.
     #[allow(clippy::expect_used)]
     fn build() -> Regex {
         Regex::new(r#"(?s)<tag\b([^>]*)>(.*?)</tag>"#).expect("static regex compiles")
@@ -51,9 +40,6 @@ fn tag_regex() -> &'static Regex {
     RE.get_or_init(build)
 }
 
-/// タグ一覧を読む。応答が `status="ok"` でなければ `None`。
-///
-/// `<tags domain="jp">` があればそれを、無ければ最初の `<tags>` を使う。
 pub fn parse_thumbinfo_tags(xml: &str) -> Option<Vec<ThumbTag>> {
     let status = status_regex().captures(xml)?.get(1)?.as_str();
     if status != "ok" {

@@ -44,7 +44,7 @@ describe('PositionSync', () => {
     const { saver, sync } = setup();
     sync.started();
     sync.finished();
-    sync.timeUpdate(319.5); // まだ終端
+    sync.timeUpdate(319.5);
     sync.saveAt(319.5);
     sync.timeUpdate(30);
     sync.saveAt(32);
@@ -59,7 +59,7 @@ describe('PositionSync', () => {
     sync.started();
     sync.saveAt(100);
     sync.handOff();
-    sync.saveAt(100.5); // 引き継ぎ時点の位置で上書きしない
+    sync.saveAt(100.5);
     sync.started();
     sync.saveAt(150);
     expect(saver.mock.calls).toEqual([
@@ -77,7 +77,7 @@ describe('PositionSync', () => {
     const other = setup();
     other.sync.started();
     other.sync.reset('sm10', INFO);
-    other.sync.saveAt(10); // 新しい動画はまだ再生が始まっていない
+    other.sync.saveAt(10);
     other.sync.reset(null);
     other.sync.started();
     other.sync.saveAt(10);

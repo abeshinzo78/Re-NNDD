@@ -1,10 +1,3 @@
-//! ブラウザ (Tauri WebView) 側の焼き込みオーケストレーション。
-//!
-//! niconicomments-convert の renderer プロセスに相当する。オフスクリーン Canvas に
-//! `@xpadev-net/niconicomments` で 1 フレームずつ描画し、PNG を Rust へ raw IPC で
-//! 流し込む。Rust 側 (`burnin_feed`) がそれを ffmpeg の stdin に渡し、元動画へ
-//! オーバーレイした MP4 を書き出す。
-
 import { invoke } from '@tauri-apps/api/core';
 import NiconiComments from '@xpadev-net/niconicomments';
 
@@ -13,7 +6,6 @@ import { toV1Threads } from './comments';
 import { buildNiconiOptions, runFrameLoop, type CommentMode, type FrameSink } from './core';
 import { burnInExport } from './exportState.svelte';
 
-// Rust の burnin::FLAG_* と一致させること。
 const FLAG_FRAME = 0;
 const FLAG_EMPTY = 1;
 const FLAG_SET_EMPTY = 2;
@@ -43,43 +35,28 @@ export type BurnInResult = {
 export type BurnInExportOptions = {
   videoId: string;
   comments: PlayerComment[];
-  /** フォント倍率 = niconicomments の scale (既定 1.0)。 */
   fontScale?: number;
-  /** 不透明度 0..1 (既定 1.0)。ffmpeg 合成時に適用。 */
   opacity?: number;
-  /** 出力幅 (px)。省略時は元動画幅。高さは 16:9。 */
   width?: number;
-  /** フレームレート (既定 30)。 */
   fps?: number;
-  /** 出力先フォルダ (省略時は app_data の exports/)。 */
   outputDir?: string;
-  /** 描画モード (既定 'default' = flash/html5 自動判定)。 */
   mode?: CommentMode;
-  /** 進捗通知。phase は 'render' (フレーム生成) / 'encode' (ffmpeg 仕上げ)。 */
   onProgress?: (rendered: number, total: number, phase: 'render' | 'encode') => void;
-  /** 中断シグナル。 */
   signal?: AbortSignal;
 };
 
-/**
- * `[u8 flag][u32 LE sidLen][sid][payload]` のバイナリフレームを作る。
- *
- * Tauri 2 の raw IPC は `ArrayBuffer` をそのまま raw body として Rust へ渡す。
- * 過不足ない専用バッファを返すので、`invoke(cmd, frame)` で送れる。
- */
 function buildFrame(flag: number, sessionId: string, payload?: Uint8Array): ArrayBuffer {
   const sid = new TextEncoder().encode(sessionId);
   const payloadLen = payload ? payload.byteLength : 0;
   const buf = new Uint8Array(1 + 4 + sid.length + payloadLen);
   const dv = new DataView(buf.buffer);
   buf[0] = flag;
-  dv.setUint32(1, sid.length, true); // little-endian
+  dv.setUint32(1, sid.length, true);
   buf.set(sid, 5);
   if (payload) buf.set(payload, 5 + sid.length);
   return buf.buffer;
 }
 
-/** Canvas を PNG の Uint8Array へ変換する。 */
 function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -95,25 +72,15 @@ function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   });
 }
 
-/** イベントループへ譲って UI を更新させる。 */
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/**
- * `burnin_finish` を中断シグナルと競わせる。
- *
- * 描画が終わって encode/faststart 待ちに入ったあとでも「キャンセル」を効かせる
- * ため、finish の解決とシグナルの abort を race する。abort が先に来たら
- * `burnin_cancel` で ffmpeg を止め (バックエンドは finish 待機中でも kill できる)、
- * 'aborted' を投げる。
- */
 function finishOrAbort(sessionId: string, signal?: AbortSignal): Promise<BurnInFinish> {
   const finishP = invoke<BurnInFinish>('burnin_finish', { sessionId });
   if (!signal) return finishP;
   if (signal.aborted) {
     void invoke('burnin_cancel', { sessionId }).catch(() => {});
-    // 走らせた finish の reject を未処理にしない。
     finishP.catch(() => {});
     return Promise.reject(new Error('aborted'));
   }
@@ -136,9 +103,6 @@ function finishOrAbort(sessionId: string, signal?: AbortSignal): Promise<BurnInF
   });
 }
 
-/**
- * 焼き込みエクスポートを実行する。完了すると出力 MP4 のパスを返す。
- */
 export async function runBurnInExport(opts: BurnInExportOptions): Promise<BurnInResult> {
   const start = await invoke<BurnInStart>('burnin_start', {
     videoId: opts.videoId,
@@ -154,15 +118,11 @@ export async function runBurnInExport(opts: BurnInExportOptions): Promise<BurnIn
   const canvas = document.createElement('canvas');
   canvas.width = start.width;
   canvas.height = start.height;
-  // WebGL2 を避けて Canvas2D を強制する (WebKitGTK では WebGL2 が不安定)。
   canvas.getContext('2d');
 
   let nico: NiconiComments | null = null;
-  // エクスポート中はライブのコメントレイヤーを停止させ、niconicomments の
-  // モジュールスコープ共有状態 (config/options/cache) の相互汚染を防ぐ。
   burnInExport.begin();
   try {
-    // 透明フレームを 1 度だけ Rust へ送り、空フレームで使い回す。
     const emptyPng = await canvasToPng(canvas);
     await invoke('burnin_feed', buildFrame(FLAG_SET_EMPTY, sessionId, emptyPng));
 
@@ -201,7 +161,6 @@ export async function runBurnInExport(opts: BurnInExportOptions): Promise<BurnIn
     }
 
     opts.onProgress?.(start.totalFrames, start.totalFrames, 'encode');
-    // encode/faststart 待ちの間もキャンセルを効かせるため signal と race する。
     const fin = await finishOrAbort(sessionId, opts.signal);
     return {
       outputPath: fin.outputPath,

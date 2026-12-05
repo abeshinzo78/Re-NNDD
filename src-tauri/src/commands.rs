@@ -1,6 +1,3 @@
-//! Tauri invoke handlers. Thin glue between the frontend and the Rust modules;
-//! domain logic lives under `api/`, `library/`, etc.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -30,23 +27,10 @@ use crate::library::snapshots;
 use crate::library::videos::{self, CommentRecord, IngestPayload, TagRecord, VideoRecord};
 use crate::local_server::LocalServer;
 
-/// [`DownloadTasks`] の中身。
-///
-/// 走っている DL と「yt-dlp バイナリを差し替え中か」を **同じ Mutex** で守る。
-/// 別々に持つと「差し替え前に DL が居ないことを確認 → その直後に DL が
-/// 始まる」という check-then-act の隙間が空く。アップデートの DL は数十秒
-/// かかるので隙間は現実的に踏めるし、そこで始まった yt-dlp が Windows で
-/// 実行ファイルを掴んだまま rename にぶつかると access denied で更新が
-/// 落ちる (Codex review P2)。
 #[derive(Default)]
 struct TaskState {
     running: HashMap<i64, watch::Sender<bool>>,
-    /// DL キュー以外で yt-dlp を起動している数 (シリーズ一覧の取得など)。
-    ///
-    /// キューに乗らない yt-dlp 起動も、走っている間は実行ファイルを掴む。
-    /// 数えておかないと差し替えが「DL は居ない」と判断して走ってしまう。
     other_uses: usize,
-    /// yt-dlp バイナリの差し替え中。true の間は新規 DL / 起動を受け付けない。
     swapping_binary: bool,
 }
 
@@ -56,9 +40,6 @@ pub struct DownloadTasks {
 }
 
 impl DownloadTasks {
-    /// DL の枠を取る。yt-dlp の差し替え中なら `false` (呼び出し側が中断する)。
-    ///
-    /// ロックが毒化していたら受け付けない (安全側)。
     #[must_use]
     fn insert(&self, id: i64, tx: watch::Sender<bool>) -> bool {
         let Ok(mut state) = self.inner.lock() else {
@@ -73,13 +54,6 @@ impl DownloadTasks {
         true
     }
 
-    /// キャンセルを通知する。
-    ///
-    /// **エントリは消さない**。実際に消すのは spawn したタスクが終わるときの
-    /// [`DownloadTasks::remove`]。ここで消すと、yt-dlp がまだ死にきっていない
-    /// のに `try_begin_binary_swap` が「DL は居ない」と判断してしまい、
-    /// Windows で消えかけのプロセスが実行ファイルを掴んだまま rename に
-    /// ぶつかる (Codex review P2)。
     fn cancel(&self, id: i64) {
         if let Ok(state) = self.inner.lock() {
             if let Some(tx) = state.running.get(&id) {
@@ -94,12 +68,6 @@ impl DownloadTasks {
         }
     }
 
-    /// DL キュー以外で yt-dlp を起動する前に取る使用権。
-    ///
-    /// シリーズ一覧の取得など、キューに乗らない yt-dlp 起動に使う。差し替え中
-    /// なら `None` (呼び出し側は yt-dlp 経路を諦めて別の手段に落ちる)。
-    ///
-    /// ロックが毒化していたら取らせない (安全側)。
     pub fn try_use_ytdlp(&self) -> Option<YtdlpUseGuard> {
         let mut state = self.inner.lock().ok()?;
         if state.swapping_binary {
@@ -111,14 +79,6 @@ impl DownloadTasks {
         })
     }
 
-    /// yt-dlp の実行ファイルを差し替える権利を取る。
-    ///
-    /// 走っている DL・キュー外の yt-dlp 起動が 1 つでもあれば、または既に別の
-    /// 差し替えが進行中なら `None`。取れた場合、ガードを持っている間は内部の
-    /// `insert` / `try_use_ytdlp` が新しい起動を弾くので、「確認した後に
-    /// yt-dlp が動き出す」隙間が無い。
-    ///
-    /// ロックが毒化していたら取らせない (安全側)。
     pub fn try_begin_binary_swap(&self) -> Option<BinarySwapGuard> {
         let mut state = self.inner.lock().ok()?;
         if state.swapping_binary || !state.running.is_empty() || state.other_uses > 0 {
@@ -131,7 +91,6 @@ impl DownloadTasks {
     }
 }
 
-/// キュー外の yt-dlp 起動を数えているあいだ持つガード。
 pub struct YtdlpUseGuard {
     tasks: DownloadTasks,
 }
@@ -144,7 +103,6 @@ impl Drop for YtdlpUseGuard {
     }
 }
 
-/// 差し替えフラグを必ず降ろすためのガード (途中 `?` で抜けても戻る)。
 pub struct BinarySwapGuard {
     tasks: DownloadTasks,
 }
@@ -162,14 +120,6 @@ pub fn get_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// `video_id` が `app_data_dir/videos/{video_id}` のサブディレクトリ名として
-/// 安全に使える形式かを検証する。
-///
-/// niconico の watch ID は `sm12345` `nm67890` `so11111` のように
-/// 英数字 + ハイフン + アンダースコアだけ。`/`, `\`, `..`, NUL 等が混ざった
-/// `video_id` を弾くことで、フロントエンド側に XSS が入っても
-/// `delete_library_video("../../../")` のようなディレクトリトラバーサルで
-/// 任意ディレクトリを破壊されないようにする。
 fn validate_video_id(video_id: &str) -> std::result::Result<(), AppError> {
     if video_id.is_empty() || video_id.len() > 64 {
         return Err(AppError::Other(format!("invalid video_id: {video_id:?}")));
@@ -183,12 +133,9 @@ fn validate_video_id(video_id: &str) -> std::result::Result<(), AppError> {
     Ok(())
 }
 
-/// niconico の nvapi 系エンドポイントは全部このブラウザ UA を期待する。
-/// UA が `reqwest/...` のままだと一部レスポンスが空配列で返ってくる。
 const NV_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
-/// owner_id / user_id の入力検証。空・長すぎ・英数字以外は弾く。
 fn validate_owner_id(owner_id: &str) -> std::result::Result<(), AppError> {
     if owner_id.is_empty()
         || owner_id.len() > 64
@@ -199,7 +146,6 @@ fn validate_owner_id(owner_id: &str) -> std::result::Result<(), AppError> {
     Ok(())
 }
 
-/// niconico nvapi/HTML 取得用の `reqwest::Client` を作る。
 fn build_nv_client() -> std::result::Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
         .user_agent(NV_USER_AGENT)
@@ -208,11 +154,6 @@ fn build_nv_client() -> std::result::Result<reqwest::Client, AppError> {
         .map_err(AppError::from)
 }
 
-/// 既に解決済みの `content_id` / `user_id` / `channel_id` と JSON ノードから
-/// `UserVideoItem` を組み立てる。タイトル/サムネ/カウンタ系は呼び出し側 3 箇所
-/// (ユーザー動画 API / マイリスト動画 API / シリーズ HTML スクレイプ) で全く
-/// 同じパスを舐めているのでここに集約する。`id` 自体は API ごとに型/フィールド
-/// 名/フォールバック先が違うので呼び出し側で抽出する責務にしている。
 fn build_user_video_item(
     v: &serde_json::Value,
     content_id: String,
@@ -248,10 +189,6 @@ fn build_user_video_item(
     }
 }
 
-/// `nvapi /v1/users/{id}/{kind}?page=...&pageSize=...` 系の「ページング付き一覧」
-/// レスポンスから `(items_array, total_count)` を取り出す。
-/// items は `data.{primary_array}` を優先し、無ければ `data.items` を見る
-/// (niconico の API バージョン差を吸収するための fallback)。
 async fn nv_fetch_paged_list(
     client: &reqwest::Client,
     url: &str,
@@ -269,8 +206,6 @@ async fn nv_fetch_paged_list(
     Ok((items_val, total_count))
 }
 
-/// nvapi へ GET してステータスと本文をそのまま返す (ステータスで分岐したい
-/// 呼び出し側用)。通信エラーだけ `Err`。
 async fn nv_get_raw(
     client: &reqwest::Client,
     url: &str,
@@ -291,9 +226,6 @@ async fn nv_get_raw(
     Ok((status, body))
 }
 
-/// nvapi.nicovideo.jp 系エンドポイントへ GET し、`(parsed_json, body_text)` を返す。
-/// 失敗時は `err_label` を含む `AppError::Other` を返す。`body_text` はデバッグ用に
-/// プレビューしたい呼び出し側のために生で渡す。
 async fn nv_get_json(
     client: &reqwest::Client,
     url: &str,
@@ -315,9 +247,6 @@ async fn nv_get_json(
     Ok((json, body))
 }
 
-/// Forward a WebView console message to the Rust tracing pipeline.
-/// Called from a `console.*` shim in the frontend so devs without the
-/// WebKit inspector can still see browser-side logs in `/tmp/tauri-dev.log`.
 #[tauri::command]
 pub fn web_log(level: String, message: String) {
     match level.as_str() {
@@ -329,11 +258,6 @@ pub fn web_log(level: String, message: String) {
     }
 }
 
-/// オンライン動画検索。`engine` で検索エンジンを切り替える:
-/// - `"snapshot"` (既定): 公開スナップショット検索 API v2。認証不要・日次更新。
-/// - `"nvapi"`: niconico Web クライアントと同じ内部検索 API。ログイン中は
-///   保存済みセッション Cookie を付けて呼ぶため、結果が視聴者アカウントに
-///   追従する (センシティブ表示など)。
 #[tauri::command]
 pub async fn search_videos_online(
     query: SearchQuery,
@@ -342,7 +266,6 @@ pub async fn search_videos_online(
 ) -> Result<SearchResponse> {
     let response = match engine.as_deref() {
         Some("nvapi") => {
-            // ログイン済みならセッション Cookie を付けて認証付き検索にする。
             let client = NvapiSearchClient::new(store.cookie_header()).map_err(AppError::from)?;
             client.search(&query).await.map_err(AppError::from)?
         }
@@ -354,7 +277,6 @@ pub async fn search_videos_online(
     Ok(response)
 }
 
-/// 検索キーワードのサジェスト (`sug.search.nicovideo.jp`)。空・長すぎる入力は空を返す。
 #[tauri::command]
 pub async fn fetch_search_suggestions(query: String) -> Result<Vec<String>> {
     let client = crate::api::suggest::SuggestClient::new().map_err(AppError::from)?;
@@ -463,10 +385,6 @@ fn parse_related_videos(json: serde_json::Value) -> Result<Vec<RelatedVideoItem>
                         .and_then(|c| c.get("mylist"))
                         .and_then(|v| v.as_i64());
                     let length_seconds = content.get("duration").and_then(|v| v.as_i64());
-                    // `url` を最優先する。`listingUrl` は古い動画だと
-                    // `img.cdn.nimg.jp/...?key=...` の署名付き(失効しうる)URL に
-                    // なる事があり「たまに表示されない」原因になるため、安定した
-                    // `url` を先に見る (build_user_video_item / ランキングと同順序)。
                     let thumbnail_url = content
                         .get("thumbnail")
                         .and_then(|t| {
@@ -518,8 +436,6 @@ fn parse_related_videos(json: serde_json::Value) -> Result<Vec<RelatedVideoItem>
 
 use crate::api::thumbinfo::ACCEPT as THUMBINFO_ACCEPT;
 
-/// `getthumbinfo` XML から `<thumbnail_url>…</thumbnail_url>` を抜き出す。
-/// 削除/非公開動画は `status="fail"` で本要素が無いので `None` を返す。
 fn parse_thumbnail_url_from_xml(xml: &str) -> Option<String> {
     let start_tag = "<thumbnail_url>";
     let end_tag = "</thumbnail_url>";
@@ -533,13 +449,6 @@ fn parse_thumbnail_url_from_xml(xml: &str) -> Option<String> {
     }
 }
 
-/// 動画 ID から「現行の」サムネイル URL を権威的に再解決する。
-///
-/// フロントの `<img>` は API/履歴/ライブラリに保存済みの URL をそのまま貼るが、
-/// 投稿者がサムネを差し替えるとハッシュ付き URL (`{id}.{hash}`) に変わって旧 URL が
-/// 404 になったり、署名付き URL の鍵が失効したりして「たまに表示されない」。
-/// その時にこのコマンドで `getthumbinfo`(権威ソース)から現行 URL を取り直す。
-/// セッション Cookie を付けてセンシティブ/会員向けの判定も通す。
 #[tauri::command]
 pub async fn resolve_thumbnail_url(
     video_id: String,
@@ -597,16 +506,9 @@ pub fn session_cookie_status(store: State<'_, Arc<SessionStore>>) -> bool {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LoginResult {
     Success,
-    Mfa {
-        mfa_session: Option<String>,
-    },
+    Mfa { mfa_session: Option<String> },
     InvalidCredentials,
-    /// niconico 側のログイン方式が変わり、この経路ではログインできない。
-    /// フロントはブラウザでのログイン
-    /// ([`crate::login_window::open_login_window`]) へ案内する。
-    Unsupported {
-        message: String,
-    },
+    Unsupported { message: String },
 }
 
 const LOGIN_UNSUPPORTED_MESSAGE: &str =
@@ -682,48 +584,28 @@ pub struct PlaybackPayload {
     pub hls_url: String,
     pub picked_quality: PickedQuality,
     pub all_qualities: Vec<PickedQuality>,
-    /// NvComment setup — frontend passes this to `fetch_video_comments`.
     pub nv_comment: Option<NvCommentSetup>,
-    /// JWT used to call `access-rights/hls`. Front-end keeps this so it can
-    /// re-issue a signed HLS URL via [`issue_hls_url`] when the original
-    /// expires (~30 s TTL).
     pub access_right_key: String,
-    /// Echo back the video id so the frontend can call `issue_hls_url`
-    /// without re-deriving it from the route.
     pub video_id: String,
     pub is_short: bool,
-    /// watch 取得時の actionTrackId (`client.watchTrackId`)。再生開始時に
-    /// [`record_watch_view`] へ渡して視聴を記録する。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_track_id: Option<String>,
-    /// ゲストとして得たデータか (`viewer` が null)。
     #[serde(default)]
     pub is_guest: bool,
-    /// セッション Cookie は設定されているのにゲスト扱いだった
-    /// (= `user_session` が失効している疑い)。
     #[serde(default)]
     pub session_expired: bool,
-    /// 動画のジャンル (未設定なら無し)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub genre: Option<WatchGenre>,
-    /// シークバーのシーンサムネイル (ストーリーボード) を出せるか。ログイン中だけ
-    /// true になる。中身は [`fetch_storyboard`] で取る。
     #[serde(default)]
     pub storyboard_available: bool,
-    /// ニコニコ側の「続きから再生」の位置 (秒)。プレミアム会員以外は niconico が
-    /// 位置を返さないので入らない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_playback_sec: Option<f64>,
-    /// 視聴データの `okReason` (`PURELY` = 通常の視聴)。Web プレイヤーと同じく、
-    /// 再生位置の保存 ([`save_niconico_playback_position`]) はこれが `PURELY` の時だけ行う。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ok_reason: Option<String>,
 }
 
-/// access-rights に出す `(video, audio)` の組。
 type HlsOutputs = Vec<(String, String)>;
 
-/// 再生できる画質候補を、access-rights に出す `outputs` と UI 用の一覧にする。
 fn playback_qualities(
     page: &crate::api::video::WatchPageData,
 ) -> Result<(HlsOutputs, Vec<PickedQuality>)> {
@@ -752,13 +634,6 @@ fn playback_qualities(
     Ok((outputs, qualities))
 }
 
-/// Fast path: fetch watch data (nvapi v4) → HLS URL. Returns as soon as the
-/// video can start playing. Comments are loaded separately via
-/// [`fetch_video_comments`].
-///
-/// v4 は視聴できる画質の HLS を事前発行するので、多くの場合 access-rights の
-/// 往復は要らない。投稿者・シリーズは lazy API から取り、HLS の解決と並行で
-/// 走らせる (lazy が失敗しても再生は止めない)。
 #[tauri::command]
 pub async fn prepare_playback(
     video_id: String,
@@ -829,12 +704,6 @@ pub async fn prepare_playback(
     })
 }
 
-/// 再生開始を niconico に記録する (ログイン中は視聴履歴、ゲストでも再生数)。
-///
-/// nvapi v4 の watch 取得は副作用が無く、Web プレイヤーは再生開始時に
-/// `side-effect` を別途送って記録している。これを呼ばないと視聴履歴に残らない
-/// (旧 watch ページは開いただけで記録されていた)。`action_track_id` は
-/// [`PlaybackPayload::action_track_id`]。
 #[tauri::command]
 pub async fn record_watch_view(
     video_id: String,
@@ -853,10 +722,6 @@ pub async fn record_watch_view(
     Ok(())
 }
 
-/// 再生位置をニコニコの視聴履歴へ保存する (`PUT /v2/users/me/watch/history/playback-position`)。
-///
-/// Web プレイヤーが一時停止・ページ離脱時に送るのと同じもの。オプション機能で、
-/// 送るかどうか (設定・ログイン状態・`okReason`) はフロントが決める。
 #[tauri::command]
 pub async fn save_niconico_playback_position(
     video_id: String,
@@ -879,11 +744,6 @@ pub async fn save_niconico_playback_position(
     Ok(())
 }
 
-/// シークバーのシーンサムネイル (ストーリーボード) を取る。ログインしていない・
-/// その動画で出せない時は `None`。
-///
-/// `access_right_key` / `action_track_id` は [`PlaybackPayload`] のものを渡す。
-/// 鍵が失効していれば視聴データを取り直す (再生中の HLS の `domand_bid` は触らない)。
 #[tauri::command]
 pub async fn fetch_storyboard(
     video_id: String,
@@ -903,12 +763,10 @@ pub async fn fetch_storyboard(
         .map_err(AppError::from)
 }
 
-/// ニコニコ側の視聴者 NG 設定を取る (取り込み用。ニコニコへは書き込まない)。
 #[tauri::command]
 pub async fn fetch_niconico_ng_settings(
     store: State<'_, Arc<SessionStore>>,
 ) -> Result<crate::api::ng::ViewerNgList> {
-    // 画面にそのまま出すので、内部のエラー種別の前置きを付けない文にする。
     if !store.is_set() {
         return Err(AppError::Other(
             "ニコニコにログインしていないため NG 設定を取得できません".into(),
@@ -918,7 +776,6 @@ pub async fn fetch_niconico_ng_settings(
     client.fetch().await.map_err(AppError::from)
 }
 
-/// 動画のコンテンツツリー (親作品・子作品)。ログイン中は Cookie を付ける。
 #[tauri::command]
 pub async fn fetch_contents_tree(
     video_id: String,
@@ -949,13 +806,6 @@ pub async fn fetch_video_comments(
     Ok(comments)
 }
 
-/// Issue a fresh HLS URL by re-running the watch (v4) → HLS flow.
-///
-/// We can't just replay the original `accessRightKey` because niconico
-/// invalidates it after the first `access-rights/hls` call (HTTP 400
-/// INVALID_PARAMETER on retry). Each issuance therefore needs a fresh
-/// watch fetch. The signed URLs themselves stay valid for ~24 h; this only
-/// fires on playback errors (e.g. a 403 from the CDN).
 #[tauri::command]
 pub async fn issue_hls_url(
     video_id: String,
@@ -974,21 +824,6 @@ pub async fn issue_hls_url(
     Ok(hls.content_url)
 }
 
-/// Fetch a signed Domand HLS resource for hls.js inside the WebView.
-///
-/// Linux WebKit/Tauri can fail on direct cross-origin HLS fragment/key loads.
-/// Keep this deliberately narrow: only signed Domand delivery/asset URLs are
-/// accepted, so the command cannot become a general-purpose local HTTP proxy.
-///
-/// Domand fronts CloudFront with niconico-side checks that look at
-/// `User-Agent` and `Referer`. Without a browser-like UA + a niconico
-/// referer the CDN returns 403, even though the URL is signed.
-///
-/// The body is returned as a raw [`tauri::ipc::Response`] (an `ArrayBuffer`
-/// on the JS side), not a base64-in-JSON envelope: HLS segments are multi-MB
-/// and fetched continuously during playback, which is exactly the "large
-/// download HTTP response" case the Tauri docs say to stream as raw bytes
-/// rather than serialize to JSON. See `read_local_file` for the same pattern.
 #[tauri::command]
 pub async fn fetch_hls_resource(
     url: String,
@@ -998,12 +833,6 @@ pub async fn fetch_hls_resource(
 ) -> Result<tauri::ipc::Response> {
     validate_domand_url(&url)?;
 
-    // No automatic gzip decoding: niconico/CloudFront serves segments as
-    // raw binary and reqwest's gzip layer was truncating responses to a
-    // single byte (likely tripping on a stray `Content-Encoding: gzip`
-    // for non-gzipped data, which yields ENOENT-of-gzip-header very fast).
-    // No `http1_only()` either — niconico's CDN expects HTTP/2 multiplexing
-    // for asset.domand and gets weird with forced 1.1 keep-alive.
     let client = reqwest::Client::builder()
         .user_agent(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
@@ -1017,8 +846,6 @@ pub async fn fetch_hls_resource(
         .header(header::REFERER, "https://www.nicovideo.jp/")
         .header(header::ACCEPT, "*/*")
         .header(header::ACCEPT_LANGUAGE, "ja,en-US;q=0.9,en;q=0.8")
-        // Modern Chrome sends these on every fetch. Some CDNs / Lambda@Edge
-        // functions look at them as a cheap "is this a real browser?" hint.
         .header("sec-fetch-mode", "cors")
         .header("sec-fetch-site", "same-site")
         .header("sec-fetch-dest", "empty")
@@ -1031,15 +858,9 @@ pub async fn fetch_hls_resource(
     if let Some(cookie) = store.cookie_header() {
         request = request.header(header::COOKIE, cookie);
     }
-    // hls.js's convention: `rangeEnd` is EXCLUSIVE (Python-slice style).
-    // Convert to RFC 7233's inclusive form by subtracting 1, and skip the
-    // header entirely when the range is empty / degenerate (e.g. 0-0 from
-    // an internal hls.js probe). Without this guard CloudFront cheerfully
-    // returns `Partial Content size=1` and segments parse to nothing.
     let effective_range = match (range_start, range_end) {
         (Some(start), Some(end)) if end > start => Some(format!("bytes={start}-{}", end - 1)),
         (Some(start), None) => Some(format!("bytes={start}-")),
-        // {Some(0), Some(0)} or any empty range → treat as full fetch.
         _ => None,
     };
     if let Some(range) = effective_range.as_ref() {
@@ -1135,12 +956,6 @@ pub async fn fetch_hls_resource(
         )));
     }
 
-    // Hand the bytes straight to the IPC layer as a raw buffer. `status` and
-    // `content_type` are intentionally not forwarded: they were only ever used
-    // for logging (above) and as informational fields on the hls.js loader
-    // success callback. The loader reports a synthetic 200 on success, and
-    // hls.js derives the payload kind from the URL / responseType, not from
-    // the Content-Type header.
     Ok(tauri::ipc::Response::new(bytes.to_vec()))
 }
 
@@ -1191,12 +1006,10 @@ pub struct UserVideosResponse {
     pub series_description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series_thumbnail_url: Option<String>,
-    /// 投稿者 (チャンネル) の表示名が一覧から分かった時だけ入る。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_name: Option<String>,
 }
 
-/// sortKey / sortOrder は URL へそのまま埋め込むので、英数字だけに限る。
 fn validate_sort_param(value: &str) -> std::result::Result<(), AppError> {
     if value.is_empty() || value.len() > 32 || !value.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(AppError::Other(format!(
@@ -1208,9 +1021,6 @@ fn validate_sort_param(value: &str) -> std::result::Result<(), AppError> {
 
 const CHANNEL_BASE: &str = "https://ch.nicovideo.jp";
 
-/// チャンネルの投稿動画。`nvapi /v1/channels/{id}/videos` は廃止 (404/403) された
-/// ので ch.nicovideo.jp の一覧ページを読む ([`crate::api::channel`])。
-/// 1 ページ 20 件固定で、`page_size` は使わない。
 async fn fetch_channel_videos(
     client: &reqwest::Client,
     channel_id: &str,
@@ -1297,7 +1107,6 @@ pub async fn fetch_user_videos(
         .await;
     }
 
-    // v3 endpoint returns items wrapped in { essential: …, series: … }
     let url = format!(
         "https://nvapi.nicovideo.jp/v3/users/{}/videos?page={}&pageSize={}&sortKey={}&sortOrder={}&sensitiveContents=mask",
         owner_id, page, page_size, sort_key, sort_order
@@ -1329,7 +1138,6 @@ pub async fn fetch_user_videos(
 
     let mut items = Vec::with_capacity(items_val.len());
     for raw_item in items_val {
-        // NV API wraps video data under "essential" key
         let v = if raw_item["essential"].is_object() {
             &raw_item["essential"]
         } else {
@@ -1343,8 +1151,6 @@ pub async fn fetch_user_videos(
         if id.is_empty() {
             continue;
         }
-        // ユーザー動画 API は user/channel id が string で返るケースがあるので
-        // i64 / 数字文字列の双方を受ける lax 抽出を使う。
         let parse_id = |value: &serde_json::Value| {
             value
                 .as_i64()
@@ -1381,16 +1187,10 @@ pub async fn fetch_series_videos(
     tasks: State<'_, DownloadTasks>,
     app: tauri::AppHandle,
 ) -> Result<UserVideosResponse> {
-    // series_id は数値のみ。URL へ埋め込む前に検証して注入を防ぐ。
     validate_owner_id(&series_id)?;
     let client = build_nv_client()?;
     let cookie = store.cookie_header();
 
-    // Step 1: nvapi /v2/series/{id} はシリーズメタと動画一覧を一度に返す
-    // (niconico Web / yt-dlp が読むのと同じ正規の一覧エンドポイント)。動画一覧まで
-    // 取れれば yt-dlp 起動も HTML スクレイプも不要で、サムネ・再生数・コメ数・
-    // 投稿日まで揃う。メタ取得自体は失敗しても致命ではないので、その時は
-    // Step2/3 のフォールバックへ進む。
     let start_page = page.max(1);
     let batch = page_size.clamp(1, 100);
     let first =
@@ -1413,10 +1213,6 @@ pub async fn fetch_series_videos(
 
     if let Ok((_, total_count, mut items)) = first {
         if !items.is_empty() {
-            // フロントは 1 ページ (pageSize=100) しか要求しないが、旧 yt-dlp 経路は
-            // プレイリスト全件を返していた。100 本超のシリーズが黙って切り詰められ
-            // ないよう、totalCount に達するまで残りページをここで集約する。暴走防止に
-            // 取得ページ数の上限を設ける。
             const MAX_PAGES: u32 = 50;
             let mut next = start_page + 1;
             while (items.len() as i64) < total_count && next < start_page + MAX_PAGES {
@@ -1442,7 +1238,6 @@ pub async fn fetch_series_videos(
         }
     }
 
-    // Step 2: try yt-dlp for video list (fallback)
     match fetch_series_videos_via_ytdlp(&series_id, cookie, Some(&app), &tasks).await {
         Ok(items) if !items.is_empty() => {
             let total_count = items.len() as i64;
@@ -1467,7 +1262,6 @@ pub async fn fetch_series_videos(
         }
     }
 
-    // Step 3: fallback — scrape series HTML page for video list
     let html_url = format!("https://www.nicovideo.jp/series/{series_id}");
     let mut html_req = client
         .get(&html_url)
@@ -1508,8 +1302,6 @@ pub async fn fetch_series_videos(
     })
 }
 
-/// nvapi `/v2/series/{id}` の 1 ページを取得し `(生 JSON, totalCount, items)` を返す。
-/// JSON にはシリーズメタ (`data.detail`) も含まれるので呼び出し側はタイトル等も拾える。
 async fn fetch_series_page_nvapi(
     client: &reqwest::Client,
     series_id: &str,
@@ -1526,11 +1318,6 @@ async fn fetch_series_page_nvapi(
     Ok((json, total_count, items))
 }
 
-/// nvapi `/v2/series/{id}` レスポンス (`data.items[].video`) から動画一覧を作る。
-/// 各 `video` ノードはユーザー動画 API / マイリスト動画 API と同じ形なので
-/// `build_user_video_item` にそのまま委譲でき、サムネ・再生数・コメ数・投稿日まで
-/// 埋まる。items が無い (= 取得失敗 or 旧スキーマ) なら空を返し、呼び出し側は
-/// yt-dlp / HTML スクレイプのフォールバックへ進む。
 fn extract_series_items_from_nvapi(meta_json: &serde_json::Value) -> Vec<UserVideoItem> {
     let Some(items_val) = meta_json["data"]["items"].as_array() else {
         return Vec::new();
@@ -1542,7 +1329,6 @@ fn extract_series_items_from_nvapi(meta_json: &serde_json::Value) -> Vec<UserVid
     };
     let mut items = Vec::with_capacity(items_val.len());
     for raw_item in items_val {
-        // シリーズ API は各エントリを { meta, video } で包む。
         let v = if raw_item["video"].is_object() {
             &raw_item["video"]
         } else {
@@ -1567,9 +1353,6 @@ fn extract_series_items_from_nvapi(meta_json: &serde_json::Value) -> Vec<UserVid
     items
 }
 
-/// Fallback: scrape server-response meta from series HTML page.
-/// Only works if the series page embeds video data in the same pattern
-/// as the watch page (unlikely for modern niconico series pages).
 fn extract_series_videos_from_html(html: &str) -> Vec<UserVideoItem> {
     let re = regex::Regex::new(r#"<meta name="server-response" content="([^"]*)""#).ok();
     let raw = re
@@ -1625,17 +1408,12 @@ fn extract_series_videos_from_html(html: &str) -> Vec<UserVideoItem> {
     items
 }
 
-/// yt-dlp の `--flat-playlist` は動画によって `thumbnail` を文字列で返したり
-/// URL 配列で返したりする (niconico:series は配列で返す)。配列の場合は署名付き
-/// (`?key=` 付きで失効しうる) を避け、安定した素の URL を優先して 1 本選ぶ。
-/// これを怠ると `as_str()` が None になりサムネが丸ごと欠落する。
 fn pick_ytdlp_thumbnail(value: &serde_json::Value) -> Option<String> {
     if let Some(s) = value.as_str() {
         return Some(s.to_string());
     }
     let arr = value.as_array()?;
     let candidates: Vec<&str> = arr.iter().filter_map(|t| t.as_str()).collect();
-    // 末尾側 (= 素直な無印 URL) かつ署名なしを優先。無ければ最後の候補。
     candidates
         .iter()
         .rev()
@@ -1644,25 +1422,17 @@ fn pick_ytdlp_thumbnail(value: &serde_json::Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Use yt-dlp --dump-json --flat-playlist to list series videos.
-/// Matches NicomusicBot's approach: reliable, handles API changes.
 async fn fetch_series_videos_via_ytdlp(
     series_id: &str,
     cookie_header: Option<String>,
     app: Option<&tauri::AppHandle>,
     tasks: &DownloadTasks,
 ) -> Result<Vec<UserVideoItem>, AppError> {
-    // ここは DL キューに乗らない yt-dlp 起動なので、使用権を取って差し替えと
-    // 排他する。取れなければ (= 更新中) yt-dlp 経路は諦める。呼び出し側は
-    // HTML スクレイプにフォールバックするので機能は落ちない
-    // (Codex review P2)。
     let Some(_use_guard) = tasks.try_use_ytdlp() else {
         return Err(AppError::Other(
             "yt-dlp の更新中のため、シリーズ一覧の yt-dlp 取得をスキップしました。".into(),
         ));
     };
-    // `app` を渡さないと managed / bundled が見えず PATH の yt-dlp に落ちる
-    // (= 同梱版もアップデート済みの版も無視される) ので必ず AppHandle 経由で解決する。
     let yt = tools::ytdlp(app);
     if matches!(yt.source, tools::BinarySource::NotFound) {
         return Err(AppError::Other(
@@ -1672,7 +1442,6 @@ async fn fetch_series_videos_via_ytdlp(
 
     let url = format!("https://www.nicovideo.jp/series/{series_id}");
 
-    // Write cookies to temp file (Netscape format for yt-dlp compatibility)
     let tmp_dir = std::env::temp_dir().join("nndd-series");
     tokio::fs::create_dir_all(&tmp_dir)
         .await
@@ -1709,7 +1478,6 @@ async fn fetch_series_videos_via_ytdlp(
         .await
         .map_err(|e| AppError::Other(format!("yt-dlp 実行失敗: {e}")))?;
 
-    // Clean up temp files
     if let Some(ref p) = cookies_file {
         let _ = tokio::fs::remove_file(p).await;
     }
@@ -1763,8 +1531,6 @@ async fn fetch_series_videos_via_ytdlp(
     Ok(items)
 }
 
-// =================== ユーザーマイリスト・シリーズ一覧 ===================
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserMylistSummary {
@@ -1791,15 +1557,12 @@ pub async fn fetch_user_mylists(
     validate_owner_id(&owner_id)?;
 
     let client = build_nv_client()?;
-    // 自分のページなら自分用の経路で取る。公開側の一覧には非公開マイリストが
-    // 出ない (中身も公開側の経路では 403 になる → `fetch_mylist_videos`)。
     let is_own_page = store.is_set()
         && matches!(
             crate::api::account::fetch_account_state(&store).await,
             crate::api::account::AccountState::Valid { account } if account.id == owner_id
         );
     let (items_val, total_count) = if is_own_page {
-        // 自分用の経路は pageSize 50 が上限 (51 以上は 500 になる)。全部読む。
         const MAX_PAGES: u32 = 20;
         let mut all = Vec::new();
         let mut total = 0;
@@ -1941,7 +1704,6 @@ pub async fn fetch_mylist_videos(
     page_size: u32,
     store: State<'_, Arc<SessionStore>>,
 ) -> Result<UserVideosResponse> {
-    // URL へ埋め込むので英数字だけに限る (マイリスト ID は数値)。
     validate_owner_id(&mylist_id)?;
     let page = page.max(1);
     let page_size = page_size.clamp(1, 100);
@@ -1951,8 +1713,6 @@ pub async fn fetch_mylist_videos(
     );
     let cookie = store.cookie_header();
     let (status, body) = nv_get_raw(&client, &url, cookie.clone()).await?;
-    // 公開マイリストの経路は、非公開マイリストには持ち主のセッションでも 403 を
-    // 返す。ログイン中なら自分用の経路 (`/v1/users/me/mylists/{id}`) で読み直す。
     let (json, body) = if status == reqwest::StatusCode::FORBIDDEN && store.is_set() {
         tracing::info!(%mylist_id, "public mylist route refused; trying the owner route");
         let me_url = format!(
@@ -1987,8 +1747,6 @@ pub async fn fetch_mylist_videos(
 
     let items_val = mylist["items"].as_array().cloned().unwrap_or_default();
 
-    // owner.id は数値文字列で返る ("108373")。`as_i64` だけだと常に None に
-    // なっていたので、ユーザー動画 API と同じく両方を受ける。
     let parse_id = |value: &serde_json::Value| {
         value
             .as_i64()
@@ -2028,12 +1786,6 @@ pub async fn fetch_mylist_videos(
         owner_name: None,
     })
 }
-
-// =================== ダウンロードキュー ===================
-//
-// 段階1: キュー基盤の CRUD。
-// 段階2: `start_download` で実 DL を起動（映像 variant のみを fragmented MP4
-// として保存）。音声マージは段階3 以降。
 
 #[tauri::command]
 pub async fn enqueue_download(
@@ -2075,14 +1827,6 @@ pub async fn clear_finished_downloads(library: State<'_, Arc<LibraryHandle>>) ->
     Ok(removed)
 }
 
-/// キューの `id` のジョブを「裏で」走らせる。
-///
-/// すぐ返って、進捗は `download_queue.progress` の更新で UI に届く。UI 側は
-/// `list_downloads` を低頻度ポーリングしている前提。
-///
-/// - 既に `downloading` の行は再起動しない（多重起動防止）
-/// - 出力先: `app_data_dir/videos/{video_id}/video.mp4`
-/// - 段階2 仕様により暗号化セグメントは未対応（来 stage 4）
 #[tauri::command]
 pub async fn start_download(
     id: i64,
@@ -2100,25 +1844,14 @@ pub async fn start_download(
         if item.status == "downloading" {
             return Err(AppError::Other("既に DL 中です".into()));
         }
-        // enqueue_download を経由しない経路（旧バージョンが入れた行など）で
-        // 不正な ID が DB に入っていた場合に備えて、状態を `downloading` に
-        // する前に弾く。後で弾くと、行が `downloading` のまま固まって
-        // 「既に DL 中です」で永久に再起動できなくなる（キューデッドロック）。
         validate_video_id(&item.video_id)?;
         queue::mark_status(&conn, id, "downloading").map_err(AppError::from)?;
-        // 進捗を 0 に戻す（再試行ケース）
         let _ = queue::update_progress(&conn, id, 0.0);
         (item.video_id, item.status)
     };
 
-    // 実際に走らせる枠をここで取る。yt-dlp の差し替え中なら弾かれるので、
-    // 「差し替え中に始まった DL が実行ファイルを掴む」ことが起きない
-    // (`try_begin_binary_swap` と同じ Mutex で判定している)。
     let (cancel_tx, cancel_rx) = watch::channel(false);
     if !tasks.insert(id, cancel_tx) {
-        // DB はもう downloading にしてしまったので元の状態へ戻す。
-        // 放置すると行が downloading で固まり「既に DL 中です」で
-        // 二度と開始できなくなる。
         let conn = library.lock().await;
         if let Err(e) = queue::mark_status(&conn, id, &previous_status) {
             tracing::error!(error = %e, queue_id = id, "failed to roll back queue status");
@@ -2129,9 +1862,6 @@ pub async fn start_download(
         ));
     }
 
-    // プラグイン: ダウンロード開始通知 (listener 0 で no-op)。
-    // 枠を取れてから送る (弾かれたのに start が飛ぶとプラグインの状態が
-    // 実際の DL と食い違う)。
     crate::plugins::emit_event(
         &app,
         "download:start",
@@ -2161,9 +1891,6 @@ pub async fn start_download(
         let conn = library.lock().await;
         match result {
             Ok(()) => {
-                // mark_status が失敗した場合は plugins に download:complete を
-                // 送らない (Codex #5 P2: キュー行が done に永続化されていない
-                // のに完了通知だけが届くと、プラグインの内部状態が DB と乖離)。
                 let mark_ok = match queue::mark_status(&conn, id, "done") {
                     Ok(_) => true,
                     Err(e) => {
@@ -2192,7 +1919,6 @@ pub async fn start_download(
                     tracing::error!(error = %e2, queue_id = id, "failed to mark error");
                 }
                 drop(conn);
-                // プラグイン: ダウンロード失敗通知
                 crate::plugins::emit_event(
                     &app_for_task,
                     "download:error",
@@ -2219,9 +1945,6 @@ async fn run_one_download(
     use crate::downloader::ytdlp;
     use crate::error::ApiError;
 
-    // 1) yt-dlp に丸投げ。video.mp4 + サムネ + 説明 + info.json を出力。
-    //    自前 HLS+AES+ffmpeg より遥かに堅い（niconico 仕様変更追従、
-    //    まともな単一 mp4 出力で WebKit が素直に再生できる）。
     let video_dir = app_data_dir.join("videos").join(video_id);
     tokio::fs::create_dir_all(&video_dir).await?;
     let url = format!("https://www.nicovideo.jp/watch/{video_id}");
@@ -2259,10 +1982,7 @@ async fn run_one_download(
         }
     }
 
-    // 2) 出力ファイルを我々の慣例の名前にリネーム。
-    // yt-dlp の `video.info.json` は 1-2MB あり、欲しい情報は DB の
-    // raw_meta_json に既に保存されるので、ディスクには残さない。
-    let final_video_path = video_dir.join("video.mp4"); // yt-dlp が直接ここに出している
+    let final_video_path = video_dir.join("video.mp4");
     let thumb_path = video_dir.join("thumbnail.jpg");
     let desc_path = video_dir.join("description.txt");
     if let Some(yt_thumb) = result.thumbnail_path.as_deref() {
@@ -2277,15 +1997,9 @@ async fn run_one_download(
             final_video_path.display()
         )));
     }
-    // info.json は DB に取り込んだ後すぐ削除（後段で読む info_json は
-    // yt-dlp の戻り値を使うのでファイル不要）
     let _ = tokio::fs::remove_file(&result.info_path).await;
-    // 旧バージョン由来の遺物が残ってたらまとめて掃除しておく
     cleanup_legacy_sidecars(&video_dir).await;
 
-    // 3) コメント取得は yt-dlp に頼らず自前 threads API。
-    //    タイミング (vpos_ms) を含む正確な dump が要るため。
-    //    watch (nvapi v4、副作用なし) → lazy (投稿者) → nv-comment setup → fetch
     let watch = NiconicoWatchClient::new(Arc::clone(session))?;
     let page = match watch.fetch_watch_data(video_id).await {
         Ok(mut p) => {
@@ -2314,11 +2028,7 @@ async fn run_one_download(
         Vec::new()
     };
 
-    // 4) ライブラリ取り込み用の VideoRecord を組み立てる。
-    //    yt-dlp の info.json にも全部入っているが、watch page で取れたなら
-    //    そちらを優先（タグや一部メタが充実している）。
     let info = &result.info_json;
-    // yt-dlp info の width × height を "1280x720" に。両方取れなければ None。
     let resolution: Option<String> = match (info["width"].as_i64(), info["height"].as_i64()) {
         (Some(w), Some(h)) if w > 0 && h > 0 => Some(format!("{w}x{h}")),
         _ => info["resolution"].as_str().map(String::from),
@@ -2332,8 +2042,6 @@ async fn run_one_download(
             uploader_id: p.owner.as_ref().and_then(|o| o.id.clone()),
             uploader_name: p.owner.as_ref().and_then(|o| o.nickname.clone()),
             uploader_type: p.owner.as_ref().map(|o| o.kind.clone()),
-            // カテゴリタグは廃止されジャンルに置き換わった。旧形式の埋め込み
-            // (isCategory 付きタグ) しか無い時だけタグから拾う。
             category: p.genre.as_ref().map(|g| g.label.clone()).or_else(|| {
                 p.video
                     .tags
@@ -2358,7 +2066,6 @@ async fn run_one_download(
                 || video_id.starts_with("ss"),
         }
     } else {
-        // watch page が取れなかったケース（fallback）。yt-dlp info.json から組む。
         let is_short_fallback = match (info["width"].as_i64(), info["height"].as_i64()) {
             (Some(w), Some(h)) if w > 0 && h > 0 => h > w,
             _ => false,
@@ -2367,7 +2074,6 @@ async fn run_one_download(
             id: video_id.to_string(),
             title: info["title"].as_str().unwrap_or(video_id).to_string(),
             description: info["description"].as_str().map(String::from),
-            // チャンネルは `ch` を外した数値 ID に揃える (watch 経路・検索結果と同じ形)。
             uploader_id: info["uploader_id"].as_str().map(String::from).or_else(|| {
                 info["channel_id"]
                     .as_str()
@@ -2469,9 +2175,6 @@ async fn run_one_download(
     Ok(())
 }
 
-/// 旧バージョンで作られた重い sidecar (video.info.json / meta.json /
-/// audio.mp4 / *.track.mp4) があったら削除する。video.mp4 / thumbnail.jpg /
-/// description.txt は残す。
 async fn cleanup_legacy_sidecars(video_dir: &std::path::Path) {
     for name in [
         "video.info.json",
@@ -2489,7 +2192,6 @@ async fn cleanup_legacy_sidecars(video_dir: &std::path::Path) {
     }
 }
 
-/// yt-dlp の `upload_date` フィールド (YYYYMMDD) を unix epoch (UTC) に。
 fn yt_dlp_date_to_unix(yyyymmdd: &str) -> Option<i64> {
     use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
     let date = NaiveDate::parse_from_str(yyyymmdd, "%Y%m%d").ok()?;
@@ -2497,17 +2199,12 @@ fn yt_dlp_date_to_unix(yyyymmdd: &str) -> Option<i64> {
     Some(Utc.from_utc_datetime(&dt).timestamp())
 }
 
-/// "2024-01-02T03:04:05+09:00" や "2024-01-02T03:04:05Z" を unix epoch (秒) に。
-/// 失敗時は None。
 fn parse_iso8601_to_unix(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s)
         .ok()
         .map(|dt| dt.timestamp())
 }
 
-/// 既存 DL 物の重い sidecar (旧 yt-dlp info.json 等) を一括掃除する。
-/// 各動画ディレクトリで video.mp4 / thumbnail.jpg / description.txt 以外を消す。
-/// 戻り値は削除したファイルの合計バイト数。
 #[tauri::command]
 pub async fn cleanup_storage(app: tauri::AppHandle) -> Result<u64> {
     use tauri::Manager;
@@ -2558,9 +2255,6 @@ pub async fn cleanup_storage(app: tauri::AppHandle) -> Result<u64> {
     Ok(total_bytes)
 }
 
-/// ライブラリから 1 動画分を完全削除する。
-/// - DB: videos / tags / comment_snapshots / comments / play_history
-/// - ディスク: `app_data_dir/videos/{video_id}/` ディレクトリ丸ごと
 #[tauri::command]
 pub async fn delete_library_video(
     video_id: String,
@@ -2576,8 +2270,6 @@ pub async fn delete_library_video(
 
     {
         let conn = library.lock().await;
-        // foreign key cascade で tags/comment_snapshots/comments/play_history は
-        // 自動的に消える（schema 上 ON DELETE CASCADE）。
         conn.execute(
             "DELETE FROM videos WHERE id = ?1",
             rusqlite::params![video_id],
@@ -2594,9 +2286,6 @@ pub async fn delete_library_video(
     Ok(())
 }
 
-/// 内蔵 HTTP サーバ経由のローカル動画 URL を返す。
-/// `<video src=...>` にこれを渡すと Range/206 が効いて WebKitGTK でも
-/// 後方シークが正しく動く（Blob URL では NG）。
 fn build_local_media_url(video_id: &str, file: &str, server: &LocalServer) -> Result<String> {
     validate_video_id(video_id)?;
     Ok(format!(
@@ -2615,11 +2304,6 @@ pub fn local_audio_url(video_id: String, server: State<'_, LocalServer>) -> Resu
     build_local_media_url(&video_id, "audio.mp4", &server)
 }
 
-/// ローカルファイルの中身をバイナリとして JS 側へ返す。
-/// `<video>` で `asset://` が使えない WebKitGTK 環境向けに、Blob URL 経由で
-/// 再生するためのフォールバック。
-///
-/// セキュリティ: `app_data_dir` 配下のファイルしか返さない。
 #[tauri::command]
 pub async fn read_local_file(path: String, app: tauri::AppHandle) -> Result<tauri::ipc::Response> {
     use tauri::Manager;
@@ -2646,8 +2330,6 @@ pub async fn read_local_file(path: String, app: tauri::AppHandle) -> Result<taur
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// 既存の `videos/{id}/video.mp4` (+ `audio.mp4`) を ffmpeg で remux し直す。
-/// 旧バージョンで DL した CMAF 単独ファイルを `<video>` 互換にしたい時に使う。
 #[tauri::command]
 pub async fn remux_local_video(video_id: String, app: tauri::AppHandle) -> Result<String> {
     use tauri::Manager;
@@ -2666,7 +2348,6 @@ pub async fn remux_local_video(video_id: String, app: tauri::AppHandle) -> Resul
         )));
     }
 
-    // 入力を一旦 .src.mp4 に退避してから ffmpeg で video.mp4 へ書き戻す。
     let src_video = dir.join(".src-video.mp4");
     let src_audio = dir.join(".src-audio.mp4");
     tokio::fs::rename(&video_path, &src_video)
@@ -2690,7 +2371,6 @@ pub async fn remux_local_video(video_id: String, app: tauri::AppHandle) -> Resul
             Ok(format!("{} を remux しました", video_id))
         }
         crate::downloader::ffmpeg::MuxOutcome::FfmpegNotFound => {
-            // 退避を戻す
             let _ = tokio::fs::rename(&src_video, &video_path).await;
             if audio_arg.is_some() {
                 let _ = tokio::fs::rename(&src_audio, &audio_path).await;
@@ -2743,8 +2423,6 @@ pub async fn extract_online_frame(
     Ok(png.map(|b| BASE64.encode(b)))
 }
 
-// =================== ライブラリ閲覧 ===================
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryVideoItem {
@@ -2756,19 +2434,13 @@ pub struct LibraryVideoItem {
     pub view_count: Option<i64>,
     pub posted_at: Option<i64>,
     pub downloaded_at: Option<i64>,
-    /// "1280x720" 形式
     pub resolution: Option<String>,
-    /// リモート URL (オリジナル)
     pub thumbnail_url: Option<String>,
-    /// 絶対パス。フロント側で `convertFileSrc` を通して `<img>` に渡す。
     pub local_thumbnail_path: Option<String>,
-    /// 絶対パス。フロント側で `convertFileSrc` を通して `<video>` に渡す。
     pub local_video_path: Option<String>,
     pub tags: Vec<String>,
 }
 
-/// ダウンロード済みの動画一覧（`videos.video_path IS NOT NULL` かつ
-/// 実ファイルが存在するもの）。ファイルが消えていた行は静かに除外する。
 #[tauri::command]
 pub async fn list_library_videos(
     library: State<'_, Arc<LibraryHandle>>,
@@ -2824,8 +2496,6 @@ pub async fn list_library_videos(
         })
         .map_err(|e| AppError::Other(format!("query videos: {e}")))?
         .filter_map(|r| r.ok())
-        // ファイルが消えてる行はライブラリから見せない（DB は残す。
-        // delete_library_video で明示的に消した時のみ DB も clear する）
         .filter(|item| {
             item.local_video_path
                 .as_deref()
@@ -2834,14 +2504,11 @@ pub async fn list_library_videos(
         })
         .collect();
 
-    // タグを 1 クエリで埋める（N+1 を避ける）
     let ids: Vec<&str> = items.iter().map(|v| v.id.as_str()).collect();
     if !ids.is_empty() {
         let placeholders = std::iter::repeat_n("?", ids.len())
             .collect::<Vec<_>>()
             .join(",");
-        // 同じタグが official / local の両方にあると名前が重複する。UI は
-        // タグ名をキーに each するので DISTINCT で潰しておく (query.rs と同じ)。
         let sql = format!(
             "SELECT DISTINCT video_id, name FROM tags WHERE video_id IN ({placeholders}) \
              ORDER BY video_id, name"
@@ -2902,13 +2569,10 @@ pub struct LocalPlaybackPayload {
     pub posted_at: Option<i64>,
     pub thumbnail_url: Option<String>,
     pub tags: Vec<LibraryTag>,
-    /// 絶対パス。フロント側で `convertFileSrc` を通す。
     pub local_video_path: String,
-    /// 音声 fMP4 が別ファイルである場合の絶対パス。dual-element 同期再生に使う。
     pub local_audio_path: Option<String>,
     pub local_thumbnail_path: Option<String>,
     pub comments: Vec<LocalPlayerComment>,
-    /// 縦長ショート動画かどうか。resolution から判定。
     pub is_short: bool,
 }
 
@@ -2919,10 +2583,6 @@ pub struct LibraryTag {
     pub is_locked: bool,
 }
 
-/// ローカルに DL 済みの動画がある場合のみ Some を返す。
-/// 無ければ呼び出し側は `prepare_playback` (HLS) にフォールバックする。
-/// `snapshot_id` を指定するとそのスナップショットのコメントを返す。
-/// 省略時は最新スナップショット（後方互換）。
 #[tauri::command]
 pub async fn prepare_local_playback(
     video_id: String,
@@ -2998,9 +2658,6 @@ pub async fn prepare_local_playback(
         }
     };
 
-    // タグ
-    // 名前で束ねる (source 違いの重複を潰す)。ロックはどれか 1 つでも
-    // 付いていればロック扱い。動画ページもタグ名をキーに each している。
     let mut tag_stmt = conn
         .prepare(
             "SELECT name, MAX(is_locked) FROM tags WHERE video_id = ?1 \
@@ -3018,7 +2675,6 @@ pub async fn prepare_local_playback(
         .filter_map(|r| r.ok())
         .collect();
 
-    // 最新の snapshot のコメント（snapshot_id 指定時はそれを使用）
     let snap_id: Option<i64> = if let Some(sid) = snapshot_id {
         Some(sid)
     } else {
@@ -3044,9 +2700,6 @@ pub async fn prepare_local_playback(
                 let commands: Vec<String> =
                     mail_str.split_whitespace().map(|s| s.to_string()).collect();
                 let is_owner = r.get::<_, i64>(6)? != 0;
-                // niconicomments は fork="owner" / "main" / "easy" でスレを
-                // 分けて挙動を変える。投稿者コメは必ず "owner" にしないと
-                // 時間描画 / レイアウトが崩れる。
                 let fork = if is_owner { "owner" } else { "main" };
                 Ok(LocalPlayerComment {
                     id: r.get::<_, i64>(0)?.to_string(),
@@ -3092,9 +2745,6 @@ pub async fn prepare_local_playback(
     }))
 }
 
-// =================== コメントスナップショット運用 ===================
-
-/// 指定動画の全スナップショットを一覧取得。
 #[tauri::command]
 pub async fn list_comment_snapshots(
     video_id: String,
@@ -3105,7 +2755,6 @@ pub async fn list_comment_snapshots(
     snapshots::list_snapshots(&conn, &video_id).map_err(AppError::from)
 }
 
-/// スナップショットに含まれるコメントを LocalPlayerComment 形式で取得。
 #[tauri::command]
 pub async fn load_snapshot_comments(
     snapshot_id: i64,
@@ -3147,7 +2796,6 @@ pub async fn load_snapshot_comments(
     Ok(collected)
 }
 
-/// スナップショットを削除（CASCADE でコメントも消える）。
 #[tauri::command]
 pub async fn delete_comment_snapshot(
     snapshot_id: i64,
@@ -3157,7 +2805,6 @@ pub async fn delete_comment_snapshot(
     snapshots::delete_snapshot(&conn, snapshot_id).map_err(AppError::from)
 }
 
-/// スナップショットの note を更新。null でクリア。
 #[tauri::command]
 pub async fn update_snapshot_note(
     snapshot_id: i64,
@@ -3168,8 +2815,6 @@ pub async fn update_snapshot_note(
     snapshots::update_snapshot_note(&conn, snapshot_id, note.as_deref()).map_err(AppError::from)
 }
 
-/// DL 済み動画のコメントを niconico API から再取得し、新規スナップショットを作成。
-/// 成功時は新しい snapshot_id を返す。
 #[tauri::command]
 pub async fn refetch_video_comments(
     video_id: String,
@@ -3179,7 +2824,6 @@ pub async fn refetch_video_comments(
     use crate::api::video::NiconicoWatchClient;
     validate_video_id(&video_id)?;
 
-    // 動画がライブラリに存在するか確認
     {
         let conn = library.lock().await;
         let exists: bool = conn
@@ -3206,8 +2850,6 @@ pub async fn refetch_video_comments(
         ));
     };
     let cclient = ThreadsClient::new(Arc::clone(&session)).map_err(AppError::from)?;
-    // 失敗を空のスナップショットとして保存すると「コメント 0 件」の履歴が
-    // 増えるだけなので、ここでは失敗をそのまま返す。
     let comments_dto = cclient
         .fetch_comments_patiently(nv_comment)
         .await
@@ -3243,32 +2885,17 @@ pub async fn refetch_video_comments(
     Ok(snapshot_id)
 }
 
-// =================== コメント焼き込みエクスポート ===================
-//
-// 旧実装は Rust 側で独自に ASS 字幕を生成していたが、座標・サイズが本物の
-// niconico と大きくずれていた。現在はフロント (WebView) が
-// `@xpadev-net/niconicomments` で 1 フレームずつ Canvas に描画し、その PNG を
-// stdin 経由で ffmpeg へ流し込んで元動画へオーバーレイする
-// (niconicomments-convert と同じ構成)。Rust 側は ffmpeg セッションの管理と
-// 映像合成のみを担い、コメントの座標計算には一切関与しない。
-
 use crate::downloader::burnin::{self, BurnInSessions};
 
-/// `burnin_start` のオプション。すべて省略可。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BurnInStartOptions {
-    /// 出力幅 (px)。省略時は元動画の幅。高さは 16:9 で自動算出。
     pub width: Option<u32>,
-    /// フレームレート (既定 30)。
     pub fps: Option<u32>,
-    /// 不透明度 0..1 (既定 1.0)。ffmpeg のオーバーレイ時に適用。
     pub opacity: Option<f64>,
-    /// 出力先フォルダ (省略時は app_data の exports/)。
     pub output_dir: Option<String>,
 }
 
-/// `burnin_start` の戻り値。フロントはこれを見てフレーム生成する。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BurnInStart {
@@ -3280,7 +2907,6 @@ pub struct BurnInStart {
     pub total_frames: u64,
 }
 
-/// `burnin_finish` の戻り値。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BurnInFinish {
@@ -3289,24 +2915,17 @@ pub struct BurnInFinish {
     pub height: u32,
 }
 
-/// `"1280x720"` → `(1280, 720)`。
 fn parse_resolution(s: &str) -> Option<(u32, u32)> {
     let (w, h) = s.split_once('x')?;
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
-/// 偶数へ丸める (libx264 / yuv420p は偶数解像度が必須)。
 fn to_even(n: u32) -> u32 {
     n & !1
 }
 
 static BURNIN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 焼き込みセッションを開始する。ffmpeg を起動し、フロントがフレームを流し込める
-/// 状態にして出力解像度・フレーム数などの metadata を返す。
-///
-/// コメントデータ自体はフロントが既に保持しているため、ここでは扱わない
-/// (動画ファイル・音声・解像度・長さの解決と ffmpeg 起動のみ)。
 #[tauri::command]
 pub async fn burnin_start(
     video_id: String,
@@ -3353,7 +2972,6 @@ pub async fn burnin_start(
             abs_video.display()
         )));
     }
-    // 別ファイル音声 (audio.mp4) があれば多重化する。
     let audio_path = app_data_dir
         .join("videos")
         .join(&video_id)
@@ -3364,7 +2982,6 @@ pub async fn burnin_start(
         None
     };
 
-    // 解像度・長さの決定 (DB 優先、欠けていれば ffmpeg でプローブ)。
     let mut src_w = resolution
         .as_deref()
         .and_then(parse_resolution)
@@ -3373,11 +2990,6 @@ pub async fn burnin_start(
         .as_deref()
         .and_then(parse_resolution)
         .map(|d| d.1);
-    // 長さは **必ず ffmpeg で実測** する。DB の duration_sec は yt-dlp の f64 を
-    // i64 へ切り捨てた整数なので、例えば実 10.8s が 10s として記録される。これを
-    // そのまま使うとコメントフレーム数 (ceil(duration)*fps) が動画より短くなり、
-    // overlay の framesync が末尾でコメントを固めてしまう。実測の小数秒を使えば
-    // フレーム数が動画全体を覆い、convert と同じ尺になる。
     let mut duration = 0.0;
     if let Some(info) = crate::downloader::ffmpeg::probe_video(Some(&app), &abs_video).await {
         src_w.get_or_insert(info.width);
@@ -3385,7 +2997,6 @@ pub async fn burnin_start(
         duration = info.duration_sec;
     }
     if duration <= 0.0 && duration_sec > 0 {
-        // probe 失敗時のみ DB の整数値へフォールバック。
         duration = duration_sec as f64;
     }
     let (Some(src_w), Some(_src_h)) = (src_w, src_h) else {
@@ -3395,16 +3006,12 @@ pub async fn burnin_start(
         return Err(AppError::Other("動画の長さを判定できませんでした".into()));
     }
 
-    // 出力解像度を 16:9 に正規化。幅はオプション or 元動画幅、高さは 9/16。
     let out_w = to_even(options.width.unwrap_or(src_w).clamp(64, 3840));
     let out_h = to_even((f64::from(out_w) * 9.0 / 16.0).round() as u32).max(2);
     let fps = options.fps.unwrap_or(30).clamp(1, 120);
     let opacity = options.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
-    // フロントのフレームループ (computeTotalFrames) と一致させる: ceil(duration)*fps。
     let total_frames = (duration.ceil() as u64) * u64::from(fps);
 
-    // 出力先。指定があればそのフォルダ、無ければ app_data の exports/ 配下
-    // (cleanup_storage が触らない場所)。
     let exports_dir = match options
         .output_dir
         .as_deref()
@@ -3418,9 +3025,6 @@ pub async fn burnin_start(
         .await
         .map_err(|e| AppError::Other(format!("create exports dir: {e}")))?;
     let stamp = crate::library::now_unix_secs();
-    // 一意なシーケンスを先に確保し、出力ファイル名にも含める。これで同一秒に
-    // 同じ動画の焼き込みを 2 つ走らせても (別ウィンドウ / 連打) 出力が衝突せず、
-    // spawn_session の既存ファイル削除が互いの出力を壊すこともない。
     let seq = BURNIN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let output_path = exports_dir.join(format!("{video_id}_{stamp}_{seq}.mp4"));
 
@@ -3461,14 +3065,6 @@ pub async fn burnin_start(
     })
 }
 
-/// コメントフレーム (PNG) を 1 枚 ffmpeg へ流し込む。
-///
-/// body は raw バイナリで `burnin::parse_feed_frame` のフレーミングに従う:
-/// `[u8 flag][u32 LE session_len][session][payload]`。flag で frame / empty /
-/// set-empty を切り替える。透明フレームは set-empty で 1 度だけ転送し使い回す。
-///
-/// 戻り値 `true` = 受け付けた / `false` = ffmpeg が必要分を読み終えて stdin を
-/// 閉じた (= もう送らなくてよい、正常系)。フロントはこれを見て送出を止める。
 #[tauri::command]
 pub async fn burnin_feed(
     request: tauri::ipc::Request<'_>,
@@ -3496,11 +3092,6 @@ pub async fn burnin_feed(
     Ok(outcome.accepted())
 }
 
-/// セッションを完了する。stdin を閉じて ffmpeg の終了を待ち、出力パスを返す。
-///
-/// セッションは **finish が終わるまでレジストリに残す**。こうしておくことで、
-/// encode/faststart を待っている最中に burnin_cancel が来ても ffmpeg を止められる
-/// (finish 開始時に remove してしまうと、後発の cancel が child を見つけられない)。
 #[tauri::command]
 pub async fn burnin_finish(
     session_id: String,
@@ -3509,7 +3100,6 @@ pub async fn burnin_finish(
     let Some(session) = sessions.get(&session_id) else {
         return Err(AppError::Other("burnin_finish: unknown session".into()));
     };
-    // finish() の成否に関わらず、ここを抜けたらレジストリから除去する。
     let outcome = {
         let mut s = session.lock().await;
         match s.finish().await {
@@ -3531,29 +3121,17 @@ pub async fn burnin_finish(
     })
 }
 
-/// セッションを中断する。ffmpeg を kill して部分出力を消す。
-///
-/// finish が ffmpeg を待っている最中でも効くよう、まずセッションロックを介さず
-/// キャンセル通知を送って finish 側に kill させる。その後 (finish が動いていない
-/// 場合も含めて) セッションを除去し、念のため kill + 部分出力の削除を行う。
 #[tauri::command]
 pub async fn burnin_cancel(session_id: String, sessions: State<'_, BurnInSessions>) -> Result<()> {
-    // finish が待機中なら起こして強制終了させる (ロック不要)。notify_one は
-    // 待機者が居なければ permit を残すので、通知が finish の待機開始より先でも
-    // 取りこぼさない。
     if let Some(cancel) = sessions.cancel_handle(&session_id) {
         cancel.notify_one();
     }
     if let Some(session) = sessions.remove(&session_id) {
         let mut s = session.lock().await;
-        // finish() が成功直後 (completed) のセッションを遅延キャンセルが掴んでも、
-        // 生成済みの正しい出力は削除しない。未完なら kill して部分出力を消す。
         s.discard_if_incomplete().await;
     }
     Ok(())
 }
-
-// =================== ライブラリ検索・整列・集計 ===================
 
 #[tauri::command]
 pub async fn query_library_videos(
@@ -3757,8 +3335,6 @@ pub async fn list_library_uploaders(
     Ok(uploaders.into_iter().map(Into::into).collect())
 }
 
-// =================== プレイリスト CRUD ===================
-
 #[tauri::command]
 pub async fn list_playlists(library: State<'_, Arc<LibraryHandle>>) -> Result<Vec<PlaylistDto>> {
     let conn = library.lock().await;
@@ -3839,8 +3415,6 @@ pub async fn remove_playlist_item(
         .map_err(AppError::from)
 }
 
-// =================== 再生履歴 ===================
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayHistoryItemDto {
@@ -3916,8 +3490,6 @@ pub async fn delete_play_history_item(
     crate::library::history::delete_play_history_item(&conn, id).map_err(AppError::from)
 }
 
-// =================== 設定 ===================
-
 #[tauri::command]
 pub async fn get_settings(
     library: State<'_, Arc<LibraryHandle>>,
@@ -3954,7 +3526,6 @@ pub struct AppInfo {
     pub local_server_port: u16,
     pub ytdlp_available: bool,
     pub ytdlp_version: Option<String>,
-    /// "bundled" / "sidecar" / "system_path" / "not_found"
     pub ytdlp_source: String,
     pub ytdlp_path: String,
     pub ffmpeg_available: bool,
@@ -3983,7 +3554,6 @@ pub async fn get_app_info(
     let ff = crate::downloader::tools::ffmpeg(Some(&app));
     let (ytdlp_available, ytdlp_version) = check_tool_version(&yt.command, "--version").await;
     let (ffmpeg_available, ffmpeg_version) = check_tool_version(&ff.command, "-version").await;
-    // 識別子は `BinarySource::as_str` に一本化してある (`managed` の追加漏れ防止)。
     let yt_source = yt.source.as_str();
     let ff_source = ff.source.as_str();
 
@@ -4022,7 +3592,6 @@ pub async fn get_app_info(
 }
 
 async fn check_tool_version(cmd: &str, version_arg: &str) -> (bool, Option<String>) {
-    // Windows でコンソールウィンドウがチラつかないようヘルパ経由で起動する。
     match crate::downloader::tools::tokio_command(cmd)
         .arg(version_arg)
         .output()
@@ -4044,7 +3613,6 @@ async fn check_tool_version(cmd: &str, version_arg: &str) -> (bool, Option<Strin
     }
 }
 
-/// ディレクトリの累計バイト数（再帰）。失敗時は 0。
 async fn dir_size(path: &std::path::Path) -> u64 {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || sync_dir_size(&path))
@@ -4071,12 +3639,6 @@ fn sync_dir_size(path: &std::path::Path) -> u64 {
     total
 }
 
-// =================== ランキング ===================
-
-/// niconico ランキングページの HTML を取得する。
-/// ブラウザ (WebView) から直接 fetch すると CORS で弾かれるため、
-/// Rust 側の reqwest で取得して HTML 文字列を返す。
-/// フロントエンド側で `@kongyo2/nicoran-api` の `extractAndParse` に渡す。
 #[tauri::command]
 pub async fn fetch_ranking_html(url: String) -> Result<String> {
     let parsed = url::Url::parse(&url).map_err(|e| AppError::Other(format!("invalid url: {e}")))?;
@@ -4119,32 +3681,8 @@ pub async fn fetch_ranking_html(url: String) -> Result<String> {
     Ok(html)
 }
 
-// =================== ショート動画ランキング ===================
-//
-// Snapshot Search API はショート動画 (`ss` プレフィックス) を索引しておらず、
-// 公式の `/ranking/genre/*` ページ HTML にもショートは含まれない
-// (https://blog.nicovideo.jp/niconews/270458.html「ランキングにはショートは
-// 掲載されません」)。
-//
-// 一方で niconico の新 Web クライアントは `nvapi.nicovideo.jp/v2/search/video`
-// を `selectContentType=short` 付きで叩いてショート一覧を取得している。
-// このエンドポイントは `keyword` / `tag` / `lockTag` のいずれかを必須とするが、
-// 一般的な日本語の助詞 (例: 「の」) を渡せばタイトル/説明文/タグの広いマッチで
-// ほぼ全ショートを拾える (確認時点で 24,000+ 件)。
-//
-// sortKey:
-//   - hot           (sortOrder=none) … トレンド (Web 既定)
-//   - viewCount     (sortOrder=desc) … 再生数
-//   - registeredAt  (sortOrder=desc) … 新着
-//   - commentCount  (sortOrder=desc) … コメ数
-//   - mylistCount   (sortOrder=desc) … マイリスト数
-//   - likeCount     (sortOrder=desc) … いいね数
-
 const SHORT_SEARCH_URL: &str = "https://nvapi.nicovideo.jp/v2/search/video";
 
-/// 一覧 API の 1 文字ワイルドカード。「の」は約 24,056 件の short を返す。
-/// 並び順が viewCount desc / hot のとき、上位の結果は他のひらがなを使った
-/// 場合と一致するので問題なし。
 const SHORT_SEARCH_WILDCARD: &str = "の";
 
 #[derive(Debug, Clone, Serialize)]
@@ -4212,10 +3750,7 @@ pub struct ShortRankingResponse {
     pub has_next: bool,
 }
 
-/// `sort_key` / `genre` が API 仕様で許可された値かを検証する。
-/// API の 400 を増やさないよう、不正値はここで弾く。
 fn validate_short_sort(sort_key: &str) -> Result<&'static str> {
-    // 戻り値は対応する sortOrder。hot だけ none、それ以外は desc。
     match sort_key {
         "hot" => Ok("none"),
         "viewCount" | "registeredAt" | "commentCount" | "mylistCount" | "likeCount" => Ok("desc"),
@@ -4225,9 +3760,6 @@ fn validate_short_sort(sort_key: &str) -> Result<&'static str> {
     }
 }
 
-/// `/v2/search/video?selectContentType=short` が受け付けるジャンル名。
-/// 公式ランキングのジャンル名と一部しか重ならない (例: music_sound, commentary_lecture)
-/// ことに注意。
 const SHORT_GENRES: &[&str] = &[
     "anime",
     "game",
@@ -4254,8 +3786,6 @@ fn validate_short_genre(genre: &str) -> Result<()> {
     }
 }
 
-/// niconico ショート動画のランキング相当を取得する。
-/// `genre` を `None` にすると全ジャンルから集計する。
 #[tauri::command]
 pub async fn search_short_ranking(
     sort_key: Option<String>,
@@ -4389,7 +3919,6 @@ fn parse_short_ranking_item(v: serde_json::Value) -> Option<ShortRankingItem> {
     };
 
     let owner = v.get("owner").filter(|o| !o.is_null()).map(|o| {
-        // owner.id は文字列か数値のどちらでも返るので両対応にする。
         let owner_id = o.get("id").and_then(|x| {
             x.as_str()
                 .map(String::from)
@@ -4419,14 +3948,6 @@ fn parse_short_ranking_item(v: serde_json::Value) -> Option<ShortRankingItem> {
     })
 }
 
-/// niconico 動画ページ (watch/{id}) の HTML を取得する。
-/// `@kongyo2/nicotag-api` の `extractAndParse` でタグ情報を抜くために、
-/// ランキング NG のタグフィルタから呼ばれる。
-/// (フロントエンドからは CORS と認証 Cookie の都合で直 fetch できない。)
-///
-/// 一部の動画 (年齢制限・会員限定・ログイン必須など) は認証 Cookie が
-/// 無いと watch ページが返らずタグが取れない。ログイン中であれば
-/// 保存済みセッション Cookie を付けて取得を試みる。
 #[tauri::command]
 pub async fn fetch_video_html(
     video_id: String,
@@ -4466,12 +3987,6 @@ pub struct VideoTagInfo {
     pub is_locked: bool,
 }
 
-/// 動画のタグ (ロック状態付き) を返す。ランキング NG のタグ判定用。
-///
-/// 以前はフロントが watch ページ HTML (`fetch_video_html`) を
-/// `@kongyo2/nicotag-api` で読んでいたが、2026 年の `$watchV4` 化で埋め込みの
-/// 形が変わって読めなくなった。軽量な `getthumbinfo` を先に使い、読めない時
-/// (削除・非公開・センシティブで fail など) は watch データ (v4) から取る。
 #[tauri::command]
 pub async fn fetch_video_tags(
     video_id: String,
@@ -4523,9 +4038,6 @@ pub async fn fetch_video_tags(
         .collect())
 }
 
-/// 保存中の `user_session` が有効かを niconico に問い合わせる
-/// (`nvapi /v1/users/me`)。期限切れでも多くの API はゲスト扱いで通ってしまう
-/// ので、「Cookie がある」だけでなく実際に有効かを設定画面で示すために使う。
 #[tauri::command]
 pub async fn get_account_state(
     store: State<'_, Arc<SessionStore>>,
@@ -4537,12 +4049,6 @@ pub async fn get_account_state(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
-    // ---- DL 枠 / yt-dlp 差し替えの排他 ----
-    //
-    // 「DL が居ないことを確認 → 差し替え」の間に DL が始まると、Windows で
-    // 実行中イメージへの rename が access denied で落ちる。両方を同じ
-    // Mutex で判定していることを回帰テストで固定する (Codex review P2)。
 
     fn dummy_tx() -> watch::Sender<bool> {
         watch::channel(false).0
@@ -4583,8 +4089,6 @@ mod tests {
     fn downloads_are_refused_while_a_binary_swap_is_held() {
         let tasks = DownloadTasks::default();
         let guard = tasks.try_begin_binary_swap().unwrap();
-        // ここが本丸: 差し替え権を持っている間は新しい DL が始められない。
-        // 「確認した後に DL が始まる」隙間が無いことの裏付け。
         assert!(
             !tasks.insert(1, dummy_tx()),
             "差し替え中に DL を通してはいけない"
@@ -4601,16 +4105,12 @@ mod tests {
         assert!(tasks.insert(1, tx));
 
         tasks.cancel(1);
-        // キャンセルは伝わる。
         assert!(*watcher.borrow_and_update());
-        // が、エントリはまだ残っている。yt-dlp が死にきる前に差し替えを
-        // 許すと Windows で rename が共有違反で落ちる (Codex review P2)。
         assert!(
             tasks.try_begin_binary_swap().is_none(),
             "キャンセル直後 (プロセスが生きている間) に差し替えてはいけない"
         );
 
-        // spawn したタスクが終わって初めて解放される。
         tasks.remove(1);
         assert!(tasks.try_begin_binary_swap().is_some());
     }
@@ -4621,8 +4121,6 @@ mod tests {
         tasks.cancel(42);
         assert!(tasks.try_begin_binary_swap().is_some());
     }
-
-    // ---- キュー外の yt-dlp 起動 (シリーズ一覧など) ----
 
     #[test]
     fn other_ytdlp_uses_block_a_binary_swap() {
@@ -4650,7 +4148,6 @@ mod tests {
 
     #[test]
     fn other_ytdlp_uses_are_counted_not_flagged() {
-        // 同時に複数走ることがあるので、最後の 1 つが終わるまで解放しない。
         let tasks = DownloadTasks::default();
         let a = tasks.try_use_ytdlp().unwrap();
         let b = tasks.try_use_ytdlp().unwrap();
@@ -4670,7 +4167,6 @@ mod tests {
         let mut watcher = first.subscribe();
         assert!(tasks.insert(7, first));
         assert!(tasks.insert(7, dummy_tx()));
-        // 旧タスクにはキャンセルが飛ぶ (多重起動防止の既存挙動)。
         assert!(*watcher.borrow_and_update());
     }
 
@@ -4710,7 +4206,6 @@ mod tests {
             parse_thumbnail_url_from_xml(plain).as_deref(),
             Some("https://nicovideo.cdn.nimg.jp/thumbnails/6857306/6857306")
         );
-        // 投稿者がサムネ差し替え済みのケース: ハッシュ付き URL を返す。
         let hashed = "<thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/46425662/46425662.53524752</thumbnail_url>";
         assert_eq!(
             parse_thumbnail_url_from_xml(hashed).as_deref(),
@@ -4720,7 +4215,6 @@ mod tests {
 
     #[test]
     fn parse_thumbnail_url_handles_deleted_and_empty() {
-        // 削除済み動画は status="fail" で thumbnail_url 要素が無い。
         let deleted = r#"<nicovideo_thumb_response status="fail"><error>
             <code>DELETED</code></error></nicovideo_thumb_response>"#;
         assert_eq!(parse_thumbnail_url_from_xml(deleted), None);
@@ -4733,9 +4227,6 @@ mod tests {
 
     #[test]
     fn extract_series_items_from_nvapi_builds_full_items() {
-        // nvapi /v1/series/{id} は { meta, video } で各動画を包む。video ノードから
-        // サムネ・再生数・コメ数・投稿日まで取り出せる事を保証する回帰テスト。
-        // (旧実装は yt-dlp 経由だったためサムネ欠落 + カウンタ空欄になっていた)
         let json = serde_json::json!({
             "data": {
                 "totalCount": 1,
@@ -4773,7 +4264,6 @@ mod tests {
 
     #[test]
     fn extract_series_items_from_nvapi_handles_missing_items() {
-        // メタ取得失敗 (Null) や items 不在では空を返し、フォールバックへ委ねる。
         assert!(extract_series_items_from_nvapi(&serde_json::Value::Null).is_empty());
         let no_items = serde_json::json!({ "data": { "detail": { "title": "x" } } });
         assert!(extract_series_items_from_nvapi(&no_items).is_empty());
@@ -4781,13 +4271,11 @@ mod tests {
 
     #[test]
     fn pick_ytdlp_thumbnail_handles_string_and_array() {
-        // 文字列はそのまま。
         let s = serde_json::json!("https://nicovideo.cdn.nimg.jp/thumbnails/9/9");
         assert_eq!(
             pick_ytdlp_thumbnail(&s).as_deref(),
             Some("https://nicovideo.cdn.nimg.jp/thumbnails/9/9")
         );
-        // niconico:series は配列で返す。署名付き(?key=)を避け素の URL を選ぶ。
         let arr = serde_json::json!([
             "https://img.cdn.nimg.jp/s/nicovideo/thumbnails/9/9.original/r640x360l?key=deadbeef",
             "https://nicovideo.cdn.nimg.jp/thumbnails/9/9.L",
@@ -4798,21 +4286,17 @@ mod tests {
             pick_ytdlp_thumbnail(&arr).as_deref(),
             Some("https://nicovideo.cdn.nimg.jp/thumbnails/9/9")
         );
-        // 署名付きしか無ければ最後の候補にフォールバック。
         let only_signed = serde_json::json!(["https://x/a?key=1", "https://x/b?key=2"]);
         assert_eq!(
             pick_ytdlp_thumbnail(&only_signed).as_deref(),
             Some("https://x/b?key=2")
         );
-        // 空配列・非文字列は None。
         assert_eq!(pick_ytdlp_thumbnail(&serde_json::json!([])), None);
         assert_eq!(pick_ytdlp_thumbnail(&serde_json::Value::Null), None);
     }
 
     #[test]
     fn parse_related_videos_prefers_stable_url_over_signed_listing() {
-        // 古い動画の recommend では listingUrl が署名付き(失効しうる)URL に
-        // なるため、安定した `url` を優先する事を保証する回帰テスト。
         let json = serde_json::json!({
             "data": { "items": [{
                 "contentType": "video",
@@ -4862,7 +4346,6 @@ mod tests {
 
     #[test]
     fn validate_short_genre_rejects_unsupported() {
-        // 公式ランキングにはあるがショート検索 API では弾かれるジャンル群。
         for bad in &["vocaloid", "voicesynth", "sing", "play", "travel", "music"] {
             assert!(
                 validate_short_genre(bad).is_err(),
@@ -4924,8 +4407,6 @@ mod tests {
 
     #[test]
     fn parse_short_ranking_item_handles_numeric_owner_id() {
-        // owner.id が数値で来るバリエーション (nvapi の他エンドポイントでは
-        // 文字列で来るが、念のため両対応にしているのでテストで保証する)
         let v = serde_json::json!({
             "id": "ss1",
             "title": "x",

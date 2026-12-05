@@ -19,8 +19,6 @@ use crate::local_server::LocalServer;
 use crate::plugins::runtime::PluginRuntime;
 
 fn init_tracing() {
-    // Default verbosity: app + web bridge at debug, everything else at info.
-    // Override via NNDD_LOG, e.g. `NNDD_LOG=trace` or `NNDD_LOG=warn`.
     let filter = EnvFilter::try_from_env("NNDD_LOG")
         .unwrap_or_else(|_| EnvFilter::new("info,nndd_next_lib=debug,web=debug"));
     let _ = tracing_subscriber::registry()
@@ -48,9 +46,6 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            // app_data_dir() は実行プロファイル（dev/prod）と OS で
-            // 自動的に切り替わるので、ここで一度だけ解決して library.db を
-            // 開く。マイグレーションは LibraryHandle::open 内で完走する。
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -60,7 +55,6 @@ pub fn run() {
             let library = LibraryHandle::open(&db_path)
                 .map_err(|e| format!("library db init failed: {e}"))?;
 
-            // Restore persisted session from the settings table.
             {
                 let conn = library.blocking_lock();
                 session.load_from_db(&conn);
@@ -68,37 +62,19 @@ pub fn run() {
 
             app.manage(Arc::clone(&library));
 
-            // ローカル HTTP サーバを起動（DL 済み動画の Range 配信用）
             let videos_root = data_dir.join("videos");
             std::fs::create_dir_all(&videos_root).map_err(|e| format!("create videos dir: {e}"))?;
             let port =
                 local_server::start(videos_root).map_err(|e| format!("local server start: {e}"))?;
             app.manage(LocalServer { port });
 
-            // プラグインランタイムを DB から **同期的に** 初期ロードする。
-            // 起動直後に呼ばれる plugin_invoke が runtime 未 populate を見て
-            // UnknownPlugin/Disabled エラーを返すレースを防ぐため、Tauri が
-            // invoke を受け付け始める前にここで完了させる。失敗してもアプリ
-            // 起動は止めない (プラグイン無しで通常起動を継続)。
             let plugins_dir = data_dir.join("plugins");
             if let Err(e) = std::fs::create_dir_all(&plugins_dir) {
                 tracing::warn!(error = %e, "could not create plugins dir");
             }
-            // 前回プロセスが install/uninstall 中にクラッシュした場合に残る
-            // `<id>.tmp-<pid>-<n>` / `<id>.bak-<pid>-<n>` のゴミディレクトリを
-            // best-effort で掃除する。これを放置すると、ディスク容量を圧迫し、
-            // 次回 install 時の tmp 名衝突 → 古いゴミの remove_dir_all で
-            // 巻き戻し race の原因にもなる。失敗はログのみ (続行可能)。
             crate::plugins::installer::cleanup_stale_dirs(&plugins_dir);
-            // ランタイム初期ロード。DB を真値として PluginEntry を populate する。
-            // 内部で warn ログを出すので戻り値はない。
             crate::plugins::bootstrap_blocking(&plugin_runtime, &library);
 
-            // yt-dlp のアップデート追従。niconico の仕様変更に追いつけるのは
-            // yt-dlp 側なので、同梱版が古いままにならないよう起動時に一度
-            // 様子を見る (既定は「調べて記録するだけ」。実際に入れるかは
-            // 設定画面 / `ytdlp.auto_install` 次第)。
-            // 失敗しても起動は止めない。
             crate::downloader::ytdlp_update::spawn_auto_check(
                 app.handle().clone(),
                 Arc::clone(&library),
@@ -183,12 +159,10 @@ pub fn run() {
             commands::fetch_niconico_ng_settings,
             commands::fetch_search_suggestions,
             commands::fetch_contents_tree,
-            // ----- yt-dlp アップデート追従 -----
             downloader::ytdlp_update::ytdlp_check_update,
             downloader::ytdlp_update::ytdlp_install_update,
             downloader::ytdlp_update::ytdlp_update_status,
             downloader::ytdlp_update::ytdlp_remove_managed,
-            // ----- プラグイン (フロント拡張機能) -----
             plugins::commands::plugin_list_installed,
             plugins::commands::plugin_get_manifest,
             plugins::commands::plugin_install_from_zip,

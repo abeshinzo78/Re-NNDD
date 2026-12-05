@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { Storyboard } from '$lib/api';
 import { cssUrl, storyboardFrameAt, storyboardRefreshDelay } from './storyboard';
 
-// 2026-11 に sm9 (320 秒) で取れた形: 120×90 のコマを 10×10、2 秒おき、2 枚。
 const SB: Storyboard = {
   thumbnailWidth: 120,
   thumbnailHeight: 90,
@@ -32,10 +31,8 @@ describe('storyboardFrameAt', () => {
   });
 
   it('clamps to the last frame of the video when the duration is known', () => {
-    // 320 秒の動画の最後のコマは 318 秒 (2 枚目の 59 番目)。
     expect(storyboardFrameAt(SB, 320, 320)).toMatchObject({ x: 1080, y: 450 });
     expect(storyboardFrameAt(SB, 9999, 320)).toMatchObject({ x: 1080, y: 450 });
-    // 長さが分からなければ最後の画像の最後のコマで止める。
     expect(storyboardFrameAt(SB, 9999)).toMatchObject({ x: 1080, y: 810 });
   });
 

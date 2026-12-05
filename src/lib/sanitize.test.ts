@@ -3,8 +3,6 @@ import { sanitizeDescriptionHtml } from './sanitize';
 
 describe('sanitizeDescriptionHtml', () => {
   test('strips script tags', () => {
-    // 中身のテキストはサニタイザの出力ではプレーンテキスト化される。
-    // 再パースしても `<script>` タグが現れない事だけが安全条件。
     const out = sanitizeDescriptionHtml('hello <script>alert(1)</script> world');
     expect(out).not.toContain('<script');
     expect(out).not.toContain('</script');

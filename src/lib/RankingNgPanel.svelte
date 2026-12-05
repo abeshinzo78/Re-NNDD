@@ -1,14 +1,4 @@
 <script lang="ts">
-  /**
-   * ランキング画面の「NG 設定」パネル。
-   * 既存の `ngRules` ストアに対して、`scopeRanking=true` のルールだけを
-   * 追加・編集・削除する UI。
-   *
-   *  - タグ (lock / user / both, exact / partial)
-   *  - 投稿者 ID / 投稿者名 (exact / partial)
-   *  - 動画タイトル (exact / partial)
-   *  - 動画 ID
-   */
   import {
     addNgRule,
     deleteNgRule,
@@ -36,7 +26,6 @@
   let titleRules = $derived(rankingRules.filter((r) => r.targetType === 'video_title'));
   let videoIdRules = $derived(rankingRules.filter((r) => r.targetType === 'video_id'));
 
-  // ---- タグ ----
   let tagKind = $state<NgTagKind>('both');
   let tagMode = $state<NgMatchMode>('partial');
   let tagInput = $state('');
@@ -81,7 +70,6 @@
     tagBulkOpen = false;
   }
 
-  // ---- 投稿者 ID ----
   let upIdInput = $state('');
   let upIdBulkOpen = $state(false);
   let upIdBulkText = $state('');
@@ -126,7 +114,6 @@
     upIdBulkOpen = false;
   }
 
-  // ---- 投稿者名 ----
   let upNameMode = $state<NgMatchMode>('exact');
   let upNameInput = $state('');
   let upNameBulkOpen = $state(false);
@@ -168,7 +155,6 @@
     upNameBulkOpen = false;
   }
 
-  // ---- 動画タイトル ----
   let titleMode = $state<NgMatchMode>('partial');
   let titleInput = $state('');
   let titleBulkOpen = $state(false);
@@ -210,7 +196,6 @@
     titleBulkOpen = false;
   }
 
-  // ---- 動画 ID ----
   let vidInput = $state('');
   let vidBulkOpen = $state(false);
   let vidBulkText = $state('');
@@ -252,8 +237,6 @@
   }
 
   function removeRule(id: string) {
-    // パネルはランキング scope のみ責任を持つ。他 scope (search / comment)
-    // も併用しているルールは `scopeRanking` だけ落とす。
     const r = rules.find((x) => x.id === id);
     if (!r) return;
     if (r.scopeSearch || r.scopeComment) {
@@ -270,7 +253,6 @@
     return k === 'lock' ? 'ロック' : k === 'user' ? 'ユーザー' : '両方';
   }
 
-  // 親へ通知用 (件数表示)
   let { onChange }: { onChange?: (total: number) => void } = $props();
   $effect(() => {
     onChange?.(rankingRules.length);
@@ -278,7 +260,6 @@
 </script>
 
 <div class="panel">
-  <!-- タグ -->
   <div class="card">
     <h3 class="card-title"><span class="prohibit">&#x1F6AB;</span>タグ</h3>
     <div class="row">
@@ -343,7 +324,6 @@
     {/if}
   </div>
 
-  <!-- 投稿者 -->
   <div class="card">
     <h3 class="card-title"><span class="prohibit">&#x1F6AB;</span>投稿者</h3>
 
@@ -435,7 +415,6 @@
     {/if}
   </div>
 
-  <!-- 動画タイトル -->
   <div class="card">
     <h3 class="card-title"><span class="prohibit">&#x1F6AB;</span>動画タイトル</h3>
     <div class="row">
@@ -484,7 +463,6 @@
     {/if}
   </div>
 
-  <!-- 動画 ID -->
   <div class="card">
     <h3 class="card-title"><span class="prohibit">&#x1F6AB;</span>動画ID</h3>
     <div class="row input-row">

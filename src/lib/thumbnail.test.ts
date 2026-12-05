@@ -8,7 +8,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import { thumbFallback } from './thumbnail';
 
-/** 全マイクロタスク + 0ms タイマを流す。 */
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,15 +42,14 @@ describe('thumbFallback', () => {
   });
 
   it('再解決でも回復しなければ最終的にプレースホルダ化する', async () => {
-    // 現行 URL も同じ(=差し替えても無駄) → リトライ → プレースホルダ。
     invokeMock.mockResolvedValue('https://cdn.example/thumbnails/2/2');
     const img = makeImg('https://cdn.example/thumbnails/2/2');
     const action = thumbFallback(img, { videoId: 'sm2' });
 
-    img.dispatchEvent(new Event('error')); // ① 再解決(同 URL) → ② リトライ予約
+    img.dispatchEvent(new Event('error'));
     await flush();
-    await delay(400); // リトライの貼り直しが走る
-    img.dispatchEvent(new Event('error')); // ③ 万策尽きる
+    await delay(400);
+    img.dispatchEvent(new Event('error'));
     await flush();
 
     expect(img.dataset.thumbBroken).toBe('true');
@@ -63,9 +61,9 @@ describe('thumbFallback', () => {
     const img = makeImg('https://cdn.example/thumbnails/3/3');
     const action = thumbFallback(img, {});
 
-    img.dispatchEvent(new Event('error')); // ② リトライ予約 (再解決はスキップ)
+    img.dispatchEvent(new Event('error'));
     await delay(400);
-    img.dispatchEvent(new Event('error')); // ③ プレースホルダ
+    img.dispatchEvent(new Event('error'));
 
     expect(invokeMock).not.toHaveBeenCalled();
     expect(img.dataset.thumbBroken).toBe('true');
@@ -93,7 +91,6 @@ describe('thumbFallback', () => {
     await flush();
     expect(invokeMock).toHaveBeenCalledTimes(1);
 
-    // 別動画にバインドし直す → 再び再解決が効くようになる。
     invokeMock.mockResolvedValue('https://cdn.example/thumbnails/6/6.new');
     action.update?.({ videoId: 'sm6' });
     img.src = 'https://cdn.example/thumbnails/6/6';
@@ -113,7 +110,6 @@ describe('thumbFallback', () => {
     await flush();
     expect(invokeMock).toHaveBeenCalledTimes(1);
 
-    // 同じ動画 ID でも、前回 null だったらキャッシュされていないので再度引く。
     const img2 = makeImg('https://cdn.example/thumbnails/9/9');
     const a2 = thumbFallback(img2, { videoId: 'sm9' });
     img2.dispatchEvent(new Event('error'));
@@ -135,7 +131,7 @@ describe('thumbFallback', () => {
     img2.dispatchEvent(new Event('error'));
     await flush();
 
-    expect(invokeMock).toHaveBeenCalledTimes(1); // 2 回目はキャッシュ命中
+    expect(invokeMock).toHaveBeenCalledTimes(1);
     a1.destroy();
     a2.destroy();
   });
@@ -151,14 +147,12 @@ describe('thumbFallback', () => {
     const img = makeImg('https://cdn.example/thumbnails/11/11');
     const action = thumbFallback(img, { videoId: 'sm11' });
 
-    img.dispatchEvent(new Event('error')); // sm11 の再解決を開始(未解決のまま保留)
+    img.dispatchEvent(new Event('error'));
     await flush();
 
-    // 解決前に別動画へ貼り替え(リスト行の使い回しを模す)。
     action.update?.({ videoId: 'sm12' });
     img.src = 'https://cdn.example/thumbnails/12/12';
 
-    // 旧 sm11 の再解決がいま解決しても、世代が違うので src は触らない。
     settle('https://cdn.example/thumbnails/11/11.OLD');
     await flush();
 
@@ -168,19 +162,15 @@ describe('thumbFallback', () => {
   });
 
   it('videoId 無しでも、リトライ保留中に別サムネへ使い回されたら新 src を壊さない', async () => {
-    // シリーズ/マイリスト表紙のような use:thumbFallback 単独呼び出し
-    // (videoId 無し) で、同じ <img> が別サムネに使い回されるケース。
     const img = makeImg('https://cdn.example/thumbnails/A/A');
     const action = thumbFallback(img, {});
 
-    img.dispatchEvent(new Event('error')); // urlA のリトライを予約
+    img.dispatchEvent(new Event('error'));
     await flush();
 
-    // リトライ発火前に Svelte が同じノードを別サムネ B に使い回す。
     img.src = 'https://cdn.example/thumbnails/B/B';
-    await delay(400); // urlA のリトライタイマが発火するが…
+    await delay(400);
 
-    // B を空にしたり A を復元したりしていない。
     expect(img.src).toContain('/B/B');
     expect(img.src).not.toContain('/A/A');
     action.destroy();
@@ -190,14 +180,12 @@ describe('thumbFallback', () => {
     const img = makeImg('https://cdn.example/thumbnails/E/E');
     const action = thumbFallback(img, {});
 
-    // E を最後まで失敗させてプレースホルダ化。
     img.dispatchEvent(new Event('error'));
     await delay(400);
     img.dispatchEvent(new Event('error'));
     await flush();
     expect(img.dataset.thumbBroken).toBe('true');
 
-    // 同じ <img> を F に使い回し、F もエラー → 新エピソードとして broken を解除。
     img.src = 'https://cdn.example/thumbnails/F/F';
     img.dispatchEvent(new Event('error'));
     await flush();

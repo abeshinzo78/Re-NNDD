@@ -4,7 +4,6 @@ import * as bus from './eventBus';
 import * as registry from './registry';
 
 vi.mock('@tauri-apps/api/core', () => ({
-  // path をそのまま返す (テストでは asset:// 変換不要)
   convertFileSrc: (p: string) => p,
 }));
 
@@ -41,8 +40,6 @@ beforeEach(() => {
 
 describe('RESERVED_HOST_EVENT_NAMES', () => {
   it('contains the player.control event used by Player.svelte', () => {
-    // この event を block しないと permission バイパスが成立する
-    // (Codex r3299045281 回帰防止)。
     expect(loader.RESERVED_HOST_EVENT_NAMES.has('plugin:player:control')).toBe(true);
   });
 
@@ -62,7 +59,6 @@ describe('RESERVED_HOST_EVENT_NAMES', () => {
   });
 
   it('does not include arbitrary plugin namespaces', () => {
-    // プラグイン同士の通信 (`custom:foo` 等) は引き続き emit 可能。
     expect(loader.RESERVED_HOST_EVENT_NAMES.has('custom:my-event')).toBe(false);
     expect(loader.RESERVED_HOST_EVENT_NAMES.has('plugin:my-data')).toBe(false);
   });
@@ -72,8 +68,6 @@ describe('loader.loadPlugin', () => {
   it('records failed state when dynamic import rejects', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const info = baseInfo('p.failed');
-    // Vite が解析できない動的 import は実行時に 404 で失敗するはず
-    // (テスト環境では fetch されないが、import() 自体が失敗する)
     await loader.loadPlugin(info);
     const state = loader.getLoadState(info.pluginId);
     expect(state?.state).toBe('failed');
@@ -92,17 +86,9 @@ describe('loader.loadPlugin', () => {
   });
 
   it('failed load rolls back partial contributions and listeners', async () => {
-    // 失敗パスを手動で再現: loadPlugin が dynamic import に失敗する前に、
-    // 失敗より前のフェーズで他のプラグインが登録した寄与は残ってはいけない
-    // (Codex review r3297535055)。ここでは register → 失敗 のシナリオを
-    // 直接シミュレートする: 寄与を入れておいてから loadPlugin (確実に
-    // dynamic import で fail) を呼ぶ。失敗時に同じ pluginId の寄与だけが
-    // 取り除かれることを assert する。
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const info = baseInfo('p.rollback');
-    // 別プラグインの寄与は残る
     registry.addNav('p.other', { href: '/other', label: 'O' });
-    // 同じプラグインの "幽霊" 寄与は失敗で消える
     registry.addNav('p.rollback', { href: '/r', label: 'R' });
     bus.on('p.rollback', 'evt', () => undefined);
     expect(registry.pluginNavEntries()).toHaveLength(2);

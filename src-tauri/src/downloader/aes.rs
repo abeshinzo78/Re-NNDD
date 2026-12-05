@@ -1,24 +1,9 @@
-//! HLS の `EXT-X-KEY:METHOD=AES-128` 用 復号。
-//!
-//! RFC 8216 §5.2:
-//! - 鍵: 16 byte raw bytes (鍵 URI からそのまま取得)
-//! - IV: EXT-X-KEY の `IV` 属性が無ければ media sequence number を 128bit BE で
-//!   詰めたものを使う（niconico Domand は IV を毎回明示してくるが念のため対応）
-//! - パディング: PKCS#7
-//!
-//! `aes` + `cbc` クレートで素直にやる。鍵 URI ごとの値を呼び出し側でキャッシュ
-//! して、毎回 fetch しないようにすること。
-
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 
 use crate::error::ApiError;
 
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 
-/// 16 byte key + 16 byte IV で `ciphertext` を復号して `Vec<u8>` を返す。
-///
-/// ciphertext.len() は 16 の倍数でなければならない (HLS 規約)。最後のブロック
-/// は PKCS#7 padding を取り除いて返す。
 pub fn decrypt_aes_128_cbc(
     key: &[u8; 16],
     iv: &[u8; 16],
@@ -33,9 +18,6 @@ pub fn decrypt_aes_128_cbc(
             ciphertext.len()
         )));
     }
-    // cipher 0.4 の cbc::Decryptor は in-place 復号 (decrypt_padded_mut) で
-    // padding 切り落とし後の slice を返す。所有権を持って使いたいので一旦
-    // 入力をコピーしてから復号、結果の長さに truncate する。
     let mut buffer = ciphertext.to_vec();
     let cipher = Aes128CbcDec::new(key.into(), iv.into());
     let plain_len = cipher
@@ -46,8 +28,6 @@ pub fn decrypt_aes_128_cbc(
     Ok(buffer)
 }
 
-/// EXT-X-KEY の `IV` 属性が省略されたときに使う既定 IV。
-/// media sequence number を 128bit BE に詰めるだけ。
 pub fn iv_from_media_sequence(seq: u64) -> [u8; 16] {
     let mut iv = [0u8; 16];
     iv[8..16].copy_from_slice(&seq.to_be_bytes());

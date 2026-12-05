@@ -66,7 +66,6 @@ describe('plugin eventBus', () => {
       bus.on('a', 'evt', () => seen.push('second-from-first'));
     });
     bus.emit('evt', null);
-    // Snapshot semantics: second handler is NOT invoked during the first emit
     expect(seen).toEqual(['first']);
     bus.emit('evt', null);
     expect(seen).toEqual(['first', 'first', 'second-from-first']);
@@ -79,10 +78,8 @@ describe('plugin eventBus', () => {
     expect(bus._handlerCount()).toBe(1);
     bus.emit('evt', null);
     expect(h).toHaveBeenCalledTimes(1);
-    // Either off function should remove the single underlying entry.
     off1();
     expect(bus._handlerCount()).toBe(0);
-    // off2 is a no-op now (the entry is already gone).
     off2();
     bus.emit('evt', null);
     expect(h).toHaveBeenCalledTimes(1);
@@ -98,20 +95,13 @@ describe('plugin eventBus', () => {
   });
 
   it('stale off() does NOT wipe a replacement bucket at the same name', () => {
-    // Codex #12 回帰防止: 旧 bucket への参照を握った off クロージャが、
-    // bucket 削除 → 別 owner が新 bucket 作成 のあとで誤って新 bucket を
-    // 削除する race を防ぐ。
     const hA = vi.fn();
     const hB = vi.fn();
     const offA = bus.on('plug.a', 'evt', hA);
-    // plug.a の全 listener を解除 → bucket は空になり 'evt' から削除される
     bus.offAllByOwner('plug.a');
     expect(bus._handlerCount()).toBe(0);
-    // 別 owner が新しく登録 → 'evt' に新 bucket 生成
     bus.on('plug.b', 'evt', hB);
     expect(bus._handlerCount()).toBe(1);
-    // ここで stale な offA が走っても、新 bucket (= plug.b の登録) を消しては
-    // いけない。
     offA();
     expect(bus._handlerCount()).toBe(1);
     bus.emit('evt', null);

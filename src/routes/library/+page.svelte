@@ -54,11 +54,9 @@
   let error = $state<string | null>(null);
   let deleting = $state<string | null>(null);
 
-  // コメント横断検索
   let commentHits = $state<CommentSearchHit[]>([]);
   let commentTotal = $state(0);
 
-  // 絞り込み候補 (ライブラリの実データから引く)
   let allTags = $state<string[]>([]);
   let resolutions = $state<string[]>([]);
   let uploaders = $state<UploaderInfo[]>([]);
@@ -67,12 +65,9 @@
   let filtersOpen = $state(false);
   let tagInput = $state('');
 
-  /** `list_library_uploaders` がまとめて返せる上限 (Rust 側で 200 に丸められる)。 */
   const UPLOADER_LIST_LIMIT = 200;
 
   let activeFilters = $derived(activeFilterCount(filter));
-  /** 選択中の投稿者が候補一覧に居ない場合 (200 件の枠外 / カードから直接指定)
-   *  でも選択が消えないよう、その ID を候補へ足す。 */
   let uploaderOptions = $derived(
     filter.uploaderId &&
       !uploaders.some(
@@ -101,20 +96,15 @@
       : resultRangeLabel(totalCount, filter.page * filter.pageSize, items.length),
   );
   let commentQueryTooShort = $derived(filter.mode === 'comments' && !canSearchComments(filter.q));
-  // コメント検索はタグ/解像度の絞り込みを受け付けない (バックエンドが本文
-  // クエリしか取らない)。押しても効かないチップを押せる状態にしない。
   let facetsDisabled = $derived(filter.mode === 'comments');
   const facetDisabledHint = 'タグ・解像度の絞り込みは「動画」検索でのみ使えます。';
 
-  /** 検索条件を更新して即座に再取得する。`page` 以外の変更はページを 0 に戻す。 */
   function update(patch: Partial<LibraryFilterState>) {
     filter = patchLibraryFilter(filter, patch);
     saveLibraryFilter(filter);
     void refresh();
   }
 
-  // 入力のたびに走る検索なので、遅れて返ってきた古い応答で新しい結果を
-  // 上書きしないよう世代番号で捨てる (連打・高速入力での取り違え防止)。
   let requestSeq = 0;
 
   async function refresh() {
@@ -141,7 +131,6 @@
     if (seq !== requestSeq) return;
     items = result.items;
     totalCount = result.totalCount;
-    // 削除などで総件数が減り、現在ページが範囲外になったら末尾へ寄せて引き直す。
     const clamped = clampPage(filter, result.totalCount);
     if (clamped !== filter) {
       filter = clamped;
@@ -167,8 +156,6 @@
     if (seq !== requestSeq) return;
     commentHits = result.items;
     commentTotal = result.totalCount;
-    // 動画側と同じく、スナップショット削除などでヒット数が減って現在ページが
-    // 範囲外になったら末尾へ寄せて引き直す (空ページ + 「3 / 1」表示の防止)。
     const clamped = clampPage(filter, result.totalCount);
     if (clamped !== filter) {
       filter = clamped;
@@ -184,8 +171,6 @@
     }
   }
 
-  /** タグ / 解像度 / 投稿者の候補と集計。ライブラリ更新のたびに引き直す。
-   *  投稿者はバックエンドが返せる上限 (200) までまとめて取る。 */
   async function refreshFacets() {
     try {
       const [tags, res, ups, st] = await Promise.all([
@@ -199,7 +184,6 @@
       uploaders = ups;
       stats = st;
     } catch (e) {
-      // 候補が引けなくても検索自体は使えるので、致命扱いにはしない。
       console.error('[library] facets の取得に失敗:', e);
     }
   }
@@ -238,7 +222,6 @@
     void refresh();
   }
 
-  /** 集計パネルのタグチップ: 付いていれば外す、無ければ AND 条件に足す。 */
   function toggleTagFilter(tag: string) {
     filtersOpen = true;
     const next = filter.tags.includes(tag)
@@ -260,8 +243,6 @@
     update({ sortOrder: filter.sortOrder === 'desc' ? 'asc' : 'desc' });
   }
 
-  /** カードから直接その投稿者で絞り込む。候補一覧 (上限 200 件) に載らない
-   *  投稿者へも辿り着けるようにするための導線。もう一度押すと解除。 */
   function filterByUploader(item: LibraryVideoRow, e: MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -274,7 +255,6 @@
     update({ uploaderId: item.uploaderId, uploaderType: item.uploaderType ?? '' });
   }
 
-  /** 投稿者の選択。オンライン検索へ持ち出す時に必要な種別も一緒に控える。 */
   function onUploaderChange(e: Event & { currentTarget: HTMLSelectElement }) {
     const key = e.currentTarget.value;
     if (!key) {
@@ -285,25 +265,20 @@
     update({ uploaderType: key.slice(0, sep), uploaderId: key.slice(sep + 1) });
   }
 
-  /** 投稿者セレクトの値。ユーザ ID とチャンネル ID は別名前空間で数値が
-   *  衝突しうるので、種別込みの複合キー (`user:123` / `:123`) で扱う。 */
   function uploaderKey(uploaderId: string, uploaderType: string | null | undefined): string {
     return uploaderId ? `${uploaderType ?? ''}:${uploaderId}` : '';
   }
 
-  /** 投稿者の表示名。種別が分かるものはチャンネルだと分かるようにする。 */
   function uploaderLabel(u: UploaderInfo): string {
     const name = u.uploaderName ?? `ID:${u.uploaderId}`;
     const kind = u.uploaderType === 'channel' ? '[ch] ' : '';
     return u.videoCount > 0 ? `${kind}${name} (${u.videoCount})` : `${kind}${name}`;
   }
 
-  /** 並び順の変更。ランダムを選び直したらシャッフルし直す。 */
   function onSortChange(sortBy: LibrarySortKey) {
     update(sortBy === 'random' ? { sortBy, randomSeed: newRandomSeed() } : { sortBy });
   }
 
-  /** 更新ボタン。ランダム順のときは並び直したいので種も引き直す。 */
   function onManualRefresh() {
     if (filter.sortBy === 'random' && filter.mode === 'videos') {
       update({ randomSeed: newRandomSeed() });
@@ -356,9 +331,6 @@
     }
   }
 
-  /** タグ名で each するので重複は潰す。バックエンド側でも DISTINCT している
-   *  が、tags の主キーが (video_id, name, source) である以上、別経路で重複が
-   *  来ると each_key_duplicate でグリッドごと落ちるため UI 側でも防ぐ。 */
   function uniqueTags(tags: string[]): string[] {
     return Array.from(new Set(tags));
   }
@@ -374,7 +346,6 @@
     return d.toLocaleDateString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit' });
   }
 
-  /** "1280x720" → "720p" などに整形。マッチしない時は元文字列をそのまま返す。 */
   function shortResolution(res: string | null): string | null {
     if (!res) return null;
     const m = /^\s*(\d+)x(\d+)\s*$/.exec(res);
@@ -383,7 +354,6 @@
     return Number.isFinite(h) ? `${h}p` : res;
   }
 
-  /** 合計再生時間 (秒) を「12 時間 34 分」形式に。 */
   function formatTotalDuration(sec: number): string {
     const h = Math.floor(sec / 3600);
     const m = Math.floor((sec % 3600) / 60);
@@ -410,8 +380,6 @@
     void goto(itemHref(queueItems[0]));
   }
 
-  /** 現在の検索条件をスマートプレイリスト (＝オンライン検索の保存) にする。
-   *  オンライン検索へ持ち出せない条件は保存前に明示して確認する。 */
   function saveAsSmartPlaylist() {
     const { canSave, dropped, notes } = checkSmartPlaylistSave(filter);
     if (!canSave) {
@@ -1261,8 +1229,6 @@
     top: 6px;
     right: 6px;
     z-index: 2;
-    /* サムネ上に重ねるので、テーマに関係なく暗いオーバレイで対比を取る。
-       文字色はオーバレイ上専用トークンで白系を維持する。 */
     background: var(--theme-overlay-strong);
     color: var(--theme-on-overlay);
     border: 1px solid var(--theme-danger-border);
@@ -1286,8 +1252,6 @@
     opacity: 0.5;
     cursor: wait;
   }
-  /* 投稿者フィルタはサムネ左上。候補セレクトの上限を超える投稿者にも
-     ここから辿り着ける。絞り込み中のカードは常時表示にして状態が分かるように。 */
   .uploader-btn {
     position: absolute;
     top: 6px;
@@ -1313,8 +1277,6 @@
   .uploader-btn.on {
     border-color: var(--theme-accent);
   }
-  /* プラグインアクションメニューはサムネ右下に。寄与 0 件のとき VideoActionMenu
-     自体が何もレンダリングしないので、この div も空のままで邪魔にならない。 */
   .plugin-menu-wrap {
     position: absolute;
     bottom: 6px;

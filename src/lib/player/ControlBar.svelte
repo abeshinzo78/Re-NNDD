@@ -37,14 +37,9 @@
     onToggleLoop: () => void;
     onQuality: (levelIndex: number) => void;
     onTogglePip?: () => void;
-    /** PiP ボタンを表示するか */
     showPip?: boolean;
-    /** PiP が現在 ON か (ボタンの active 表示) */
     pipActive?: boolean;
-    /** プラグインが寄与したコントロールボタン (右端に追加表示)。
-     *  デフォルト [] なので、寄与 0 件のとき DOM は導入前と完全同一。 */
     pluginActions?: PluginPlayerAction[];
-    /** シーンサムネイル (ストーリーボード)。あればシークバーのホバーで出す。 */
     storyboard?: Storyboard | null;
   };
 
@@ -84,8 +79,6 @@
     storyboard = null,
   }: Props = $props();
 
-  // ---- シーンサムネイル (シークバーのホバー) ----
-  // 表示幅。コマは 120×90 なので少しだけ拡大して見せる。
   const PREVIEW_WIDTH = 160;
   let hoverTime = $state<number | null>(null);
   let hoverX = $state(0);
@@ -112,7 +105,6 @@
     Math.min(Math.max(hoverX - PREVIEW_WIDTH / 2, 0), Math.max(trackWidth - PREVIEW_WIDTH, 0)),
   );
 
-  // 最初の 1 枚だけ先に読んでおく (初回ホバーで空白にならないように)。
   $effect(() => {
     const first = storyboard?.images[0]?.url;
     if (!first) return;
@@ -131,8 +123,6 @@
 
   const speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
-  // 速度ピッカーは <select> だと全画面プレイヤーの下端で popup が画面外
-  // (= 隠れる) になるので、自前で「上方向に開く」ポップアップにする。
   let rateOpen = $state(false);
   function toggleRate() {
     rateOpen = !rateOpen;
@@ -153,9 +143,6 @@
   onMount(() => document.addEventListener('mousedown', onDocClickRate));
   onDestroy(() => document.removeEventListener('mousedown', onDocClickRate));
 
-  // スライダーのドラッグ中は input イベントが連発する。後方シークだと
-  // decoder が GOP リセットを連射されてガビガビになるので、間引いて投げる。
-  // mouseup (change) の最終値は throttle 無視で必ず適用する。
   let lastSeekAt = 0;
   const SEEK_THROTTLE_MS = 120;
   function handleSeekBar(event: Event) {
@@ -182,8 +169,6 @@
     return `${level.bitrate}bps`;
   }
 
-  // Deduplicate levels by height — niconico often has multiple
-  // tracks at the same resolution with different audio codecs.
   let uniqueLevels = $derived.by(() => {
     const seen = new SvelteSet<number>();
     const result: { index: number; level: Level }[] = [];
@@ -197,9 +182,6 @@
     return result;
   });
 
-  // Map the raw currentLevel (which can be a duplicate height) to the
-  // corresponding unique-level index so the <select> always highlights
-  // the right option.
   let displayLevel = $derived.by(() => {
     if (currentLevel < 0 || hlsLevels.length === 0) return -1;
     const curHeight = hlsLevels[currentLevel]?.height;
@@ -208,18 +190,6 @@
     return match ? match.index : -1;
   });
 
-  // 再生中、左側の時間表示 (currentTime) は秒ごとに桁が変わる。
-  // `.seek` は `max-content 1fr max-content` の grid なので、文字列の
-  // 自然幅が変わると col1 幅が変動し、その分 1fr のシークバーが左右に
-  // ガタつく。
-  // ・桁ごとの幅は親 `.seek` の `tabular-nums` で揃うはずだが、Linux/
-  //   WebKitGTK の system fallback (DejaVu Sans 等) は tabular feature
-  //   を持たないフォントが多く、実環境では完全には揃わない。
-  // ・また、9:59 → 10:00 のように文字数が増える場面では tabular でも
-  //   col1 幅が変動する。
-  // 両方を一括で潰すため、duration の文字数ぶんを ch 単位で min-width
-  // として両側 `.time` に予約する (currentTime ≤ duration なので、これ
-  // で col1 幅が再生中に縮みも伸びもしなくなる)。
   let timeMinCh = $derived(formatDuration(duration).length);
 </script>
 
@@ -595,11 +565,9 @@
     border-radius: 3px;
   }
   .select select option {
-    /* popup だけ光らせて選択肢が読めるように */
     background: var(--theme-surface-2);
     color: var(--theme-text);
   }
-  /* 速度ピッカー (上方向に開くカスタムドロップダウン) */
   .rate-picker {
     position: relative;
     display: inline-flex;
@@ -642,7 +610,7 @@
   }
   .rate-menu {
     position: absolute;
-    bottom: calc(100% + 4px); /* 上に開く - 全画面の下端でも切れない */
+    bottom: calc(100% + 4px);
     right: 0;
     background: var(--theme-surface-3);
     border: 1px solid var(--theme-border-strong);
@@ -755,16 +723,10 @@
     color: #4a4038;
     letter-spacing: 0.04em;
   }
-  /* クラシック時の .text-label は他のラベルと統一サイズ */
   :global(html[data-theme='niconico-classic']) .text-label {
     font-size: 12px;
     line-height: 1;
   }
-  /* クラシック時の primary/active ボタン内のラベル色を強制 (継承で
-     ダーク茶になり淡青背景上で読みづらくなるのを防ぐ)。
-     .btn.primary は再生/一時停止ボタン (.classic-label のみ)、
-     .btn.active は AB ループのトグル / コメ ON 時 (.text-label など) で
-     使われる。 */
   :global(html[data-theme='niconico-classic']) .btn.primary .classic-label,
   :global(html[data-theme='niconico-classic']) .btn.active .classic-label,
   :global(html[data-theme='niconico-classic']) .btn.active .text-label {
@@ -777,20 +739,11 @@
   :global(html[data-theme='niconico-classic']) .loop-btn {
     min-width: 60px;
   }
-  /* クラシック時の音量・コメ透明度スライダーのつまみ色をシーク
-     バーと統一 (デフォルトは color-scheme: light で薄青になり違和感) */
   :global(html[data-theme='niconico-classic']) .volume input[type='range'],
   :global(html[data-theme='niconico-classic']) .comments-controls input[type='range'] {
     accent-color: #3f73b3;
   }
-  /* クラシック時はラベル付きでボタン幅が広がるので、行間を詰めて
-     折り返してもバランスが取れる見た目にする。`overflow-x: auto` は
-     rate-menu (position:absolute で上に開く) が切れるので使わない。 */
   :global(html[data-theme='niconico-classic']) .controls {
     row-gap: 4px;
   }
-  /* `.controls-wrap` は classic で position: static (常時表示) なのに
-     opacity transition が残っていると意図しないフェードが入る可能性。
-     classic では透過アニメーションを抑止する。
-     ※ Player.svelte 側の .controls-wrap への classic オーバライド補強 */
 </style>

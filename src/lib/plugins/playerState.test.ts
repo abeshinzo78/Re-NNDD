@@ -28,7 +28,6 @@ describe('playerState', () => {
     const s = getPlayerState();
     expect(s.videoId).toBe('sm123');
     expect(s.currentTime).toBe(42);
-    // 他のフィールドはデフォルトのまま
     expect(s.paused).toBe(true);
     expect(s.volume).toBe(1);
   });

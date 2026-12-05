@@ -1,10 +1,3 @@
-//! yt-dlp 経由でのダウンロード。
-//!
-//! 自前 HLS+AES+ffmpeg より yt-dlp に丸投げした方が堅い:
-//! - niconico の仕様変更に追従しているのは向こう
-//! - 出力は普通の H.264 + AAC mp4 で WebKit が素直に食える
-//! - 失敗パターンも yt-dlp 側で握り潰してくれている
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -36,9 +29,6 @@ pub async fn is_available(app: Option<&tauri::AppHandle>) -> bool {
         .unwrap_or(false)
 }
 
-/// `url` を `output_dir` に DL する。`extra_cookie` は `Cookie:` ヘッダ値。
-/// `on_progress` には 0.0..=1.0 が送られる。
-/// `app` を渡すとバンドルされた yt-dlp を優先で使う (None なら exe 周辺 + PATH のみ)。
 pub async fn download<F>(
     app: Option<&tauri::AppHandle>,
     url: &str,
@@ -74,21 +64,6 @@ where
     .await
 }
 
-/// yt-dlp に渡す固定フラグ列（出力先 `-P`・`--ffmpeg-location`・`--cookies`・
-/// URL 以外のすべて）。yt-dlp はフラグ順に依存しないので、動的な出力先とは
-/// 分離して定数化し、単体テストで内容を固定できるようにしている。
-///
-/// サイドカー出力 (`--write-info-json` / `--write-thumbnail` /
-/// `--write-description`) は embed とは別に必ず残す。ライブラリ取り込み
-/// (`commands.rs`) が `video.jpg` / `video.description` / info.json を直接
-/// リネーム・参照しているため、embed へ置き換えると取り込みが壊れる。
-///
-/// `--embed-metadata` / `--embed-thumbnail` は mp4 にタイトル・投稿者・投稿日・
-/// 元 URL・サムネイルを焼き込む（要望対応: メタデータを焼いておくと、後から
-/// ファイル単体で中身を辿るのが楽になる）。EmbedThumbnail は mutagen /
-/// AtomicParsley が無い環境でも ffmpeg にフォールバックし、attached_pic として
-/// 埋め込む（実機の niconico DL で検証済み）。サムネの取れない動画でも当該
-/// postprocessor は非致命的に skip するだけで DL 自体は失敗しない。
 const YTDLP_STATIC_ARGS: &[&str] = &[
     "--no-warnings",
     "--newline",
@@ -137,10 +112,6 @@ where
 
     tokio::fs::create_dir_all(output_dir).await?;
 
-    // Cookie は deprecated な --add-header 経由ではなく、Netscape 形式の
-    // ファイルに書いて --cookies で渡す。--add-header だと yt-dlp が
-    // ドメイン scope なし扱いで送ってしまい niconico API が 400 を返すケース
-    // があった (公式エラーログ参照)。
     let cookies_file = if let Some(ref cookie) = extra_cookie {
         let path = output_dir.join(".cookies.txt");
         let netscape = build_netscape_cookies(cookie);
@@ -155,18 +126,10 @@ where
     };
 
     let mut cmd = tools::tokio_command(&yt.command);
-    // Unix: yt-dlp が裏で立ち上げる ffmpeg (mp4 マージ用) も道連れに
-    // 殺せるように、yt-dlp 自身を新しいプロセスグループのリーダにする。
-    // こうしておけば kill_process_tree() で `-pgid` 宛に SIGKILL を投げる
-    // だけで子孫まで一括停止できる。
-    // `tokio::process::Command::process_group` は tokio 1.27 以降の API。
     #[cfg(unix)]
     cmd.process_group(0);
-    // 出力先だけ動的。残りの固定フラグ（embed / サイドカー / 進捗テンプレ等）は
-    // YTDLP_STATIC_ARGS にまとめてある。yt-dlp はフラグ順非依存なので分離してよい。
     cmd.arg("-P").arg(output_dir).args(YTDLP_STATIC_ARGS);
 
-    // バンドル ffmpeg を yt-dlp に明示。PATH の ffmpeg は無視させる。
     let ff = tools::ffmpeg(app);
     if !matches!(ff.source, tools::BinarySource::NotFound) {
         cmd.arg("--ffmpeg-location").arg(&ff.command);
@@ -191,13 +154,10 @@ where
         .take()
         .ok_or_else(|| ApiError::Downloader("yt-dlp stderr missing".into()))?;
 
-    // stdout / stderr どちらにも progress が出る可能性がある (yt-dlp の
-    // バージョンや quiet フラグ次第)。両方読んで progress を拾う。
-    // stderr は終了時にエラー診断にも使うのでバッファリング。
     let (line_tx, mut line_rx) = mpsc::unbounded_channel::<(StreamKind, String)>();
     let stdout_tx = line_tx.clone();
     let stderr_tx = line_tx.clone();
-    drop(line_tx); // child reader が終わったら channel を閉じるために手元の tx を捨てる
+    drop(line_tx);
 
     let stdout_handle = tokio::spawn(async move {
         let mut reader = BufReader::new(stdout).lines();
@@ -238,11 +198,6 @@ where
                 }
             } => {
                 if changed.is_ok() && cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
-                    // child.kill() は yt-dlp 本体しか殺さないので、
-                    // mp4 マージ中の ffmpeg が孤児として生き残り、出力
-                    // ファイルをロックして「キャンセルしたのにファイルが
-                    // 消せない / 次回 DL が失敗する」事故になる。
-                    // 子孫まで道連れにするために kill_process_tree を使う。
                     if let Some(pid) = child.id() {
                         kill_process_tree(pid);
                     }
@@ -258,7 +213,6 @@ where
     let _ = stdout_handle.await;
     let _ = stderr_handle.await;
 
-    // 一時 cookie ファイルは用済み。残しても害は少ないが念のため削除。
     cleanup_cookies(cookies_file.as_ref()).await;
 
     if !status.success() {
@@ -318,15 +272,6 @@ async fn cleanup_cookies(path: Option<&PathBuf>) {
     }
 }
 
-/// `pid` を起点としたプロセス木全体に SIGKILL 相当を送る。
-///
-/// - Unix: spawn 時に `process_group(0)` で yt-dlp を pgid=pid のリーダに
-///   しているので、`kill -KILL -<pid>` で子孫（マージ用 ffmpeg を含む）
-///   まで一括停止できる。
-/// - Windows: `taskkill /F /T` が同じ役割（プロセス木の強制終了）。
-///
-/// ユーティリティ系コマンドは PATH に必ずある前提だが、無くても害はない
-/// ので失敗は無視する。
 fn kill_process_tree(pid: u32) {
     #[cfg(unix)]
     {
@@ -358,13 +303,8 @@ enum StreamKind {
     Stderr,
 }
 
-/// "nndd-progress:42.5%" や "[download]  42.5% of ~120MiB ..." を 0.0..=1.0 に。
-/// `"user_session=xxx; foo=bar"` 形式の Cookie ヘッダ文字列から、
-/// nicovideo.jp ドメインに scope された Netscape 形式の cookies.txt を作る。
-/// yt-dlp の `--cookies` がこの形式を期待する。
 pub(crate) fn build_netscape_cookies(cookie_header: &str) -> String {
     let mut out = String::from("# Netscape HTTP Cookie File\n");
-    // 期限は 2038 直前 (i32 max) で十分。yt-dlp は session cookie 扱いを嫌う。
     let exp = "2147483647";
     for kv in cookie_header.split(';') {
         let kv = kv.trim();
@@ -376,7 +316,6 @@ pub(crate) fn build_netscape_cookies(cookie_header: &str) -> String {
         if k.is_empty() {
             continue;
         }
-        // domain  flag  path  secure  expiration  name  value (TAB 区切り)
         out.push_str(&format!(".nicovideo.jp\tTRUE\t/\tTRUE\t{exp}\t{k}\t{v}\n"));
     }
     out
@@ -390,7 +329,6 @@ fn parse_progress_line(line: &str) -> Option<f64> {
         }
     }
     if line.starts_with("[download]") {
-        // 例: "[download]   42.5% of ~120.00MiB at 5.20MiB/s ETA 00:12"
         if let Some(idx) = line.find('%') {
             let head = &line[..idx];
             let num_str = head.trim_start_matches("[download]").trim();
@@ -449,7 +387,6 @@ mod tests {
     #[test]
     fn netscape_cookies_skips_invalid_pairs() {
         let s = build_netscape_cookies("=novalue; user_session=abc; broken");
-        // user_session のみが有効な行になる
         assert_eq!(s.matches("\tuser_session\tabc\n").count(), 1);
         assert!(!s.contains("\tnovalue\t"));
         assert!(!s.contains("\tbroken\t"));
@@ -457,20 +394,15 @@ mod tests {
 
     #[test]
     fn static_args_embed_metadata_and_thumbnail() {
-        // 要望対応: メタデータ/サムネを mp4 に焼き込むフラグが必ず載っていること。
         assert!(YTDLP_STATIC_ARGS.contains(&"--embed-metadata"));
         assert!(YTDLP_STATIC_ARGS.contains(&"--embed-thumbnail"));
     }
 
     #[test]
     fn static_args_keep_sidecar_outputs() {
-        // embed を足してもサイドカー出力は残す。commands.rs のライブラリ取り込みが
-        // video.jpg / video.description / info.json を直接参照しているため、
-        // これらを消すと取り込みが壊れる（回帰防止）。
         assert!(YTDLP_STATIC_ARGS.contains(&"--write-info-json"));
         assert!(YTDLP_STATIC_ARGS.contains(&"--write-thumbnail"));
         assert!(YTDLP_STATIC_ARGS.contains(&"--write-description"));
-        // サムネは jpg に正規化してから焼く（EmbedThumbnail が食える形式）。
         assert!(YTDLP_STATIC_ARGS.contains(&"--convert-thumbnails"));
     }
 }

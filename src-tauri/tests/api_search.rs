@@ -1,6 +1,3 @@
-//! Integration tests for the Snapshot Search API client. The real endpoint
-//! is replaced with a `mockito` server.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use mockito::Matcher;
@@ -129,16 +126,12 @@ async fn maps_429_to_rate_limited() {
 
 #[tokio::test]
 async fn validates_before_calling_server() {
-    // No mock registered — if validation fails to short-circuit, the call
-    // would error with Transport (connection refused) on a freshly bound URL.
     let client = SnapshotSearchClient::with_base_url("http://127.0.0.1:1", "ua/test").unwrap();
     let mut q = SearchQuery::new("x", vec![SearchTarget::Title]);
     q.limit = 200;
     let err = client.search(&q).await.unwrap_err();
     assert!(matches!(err, ApiError::InvalidQuery(_)), "got {err:?}");
 }
-
-// ===================== nvapi search client =====================
 
 fn nvapi_ok_body() -> &'static str {
     r#"{
