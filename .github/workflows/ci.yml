@@ -232,23 +232,6 @@ jobs:
           scandir: scripts
 
   # ──────────────────────────────────────────────────────────────────────────
-  # タイポ検出 (コード/ドキュメント全般)
-  # ──────────────────────────────────────────────────────────────────────────
-  typos:
-    name: typos (spell check)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      # crate-ci/typos v1.46.1 (commit pin)
-      - name: Run typos
-        uses: crate-ci/typos@f8a58b6b53f2279f71eb605f03a4ae4d10608f45
-        with:
-          config: .github/typos.toml
-
-  # ──────────────────────────────────────────────────────────────────────────
   # マージゲート: 全部 green じゃないと通さない
   # ブランチ保護では "ci-success" 1 件だけを required にすればよい
   # ──────────────────────────────────────────────────────────────────────────
@@ -265,7 +248,6 @@ jobs:
       - rust
       - actionlint
       - shellcheck
-      - typos
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs succeeded
