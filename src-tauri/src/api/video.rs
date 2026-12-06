@@ -606,6 +606,25 @@ impl NiconicoWatchClient {
         page: &WatchPageData,
         outputs: &[(String, String)],
     ) -> Result<HlsAccessRights, ApiError> {
+        match self.issue_hls(page, outputs).await {
+            Err(err) if is_retryable_rights_failure(&err) => {
+                tracing::warn!(
+                    video_id = %page.video.id,
+                    error = %err,
+                    "access-rights failed; retrying once with fresh watch data"
+                );
+                let fresh = self.fetch_watch_data(&page.video.id).await?;
+                self.issue_hls(&fresh, outputs).await
+            }
+            result => result,
+        }
+    }
+
+    async fn issue_hls(
+        &self,
+        page: &WatchPageData,
+        outputs: &[(String, String)],
+    ) -> Result<HlsAccessRights, ApiError> {
         if let Some(pre) = page.preissued_hls.as_ref() {
             if self.session.domand_bid().is_some()
                 && !expires_within(pre.expire_time.as_deref(), PREISSUED_MIN_REMAINING_SECS)
@@ -896,6 +915,13 @@ impl WatchApi for NiconicoWatchClient {
         )
         .await
     }
+}
+
+fn is_retryable_rights_failure(err: &ApiError) -> bool {
+    matches!(
+        err,
+        ApiError::ServerError { status, .. } if *status == 400 || (500..=599).contains(status)
+    )
 }
 
 fn capture_set_cookie(headers: &header::HeaderMap, name: &str) -> Option<String> {
@@ -2187,6 +2213,202 @@ mod tests {
         rights.assert_async().await;
         assert!(hls.content_url.ends_with("master.m3u8"));
         assert_eq!(session.domand_bid().as_deref(), Some("fresh"));
+    }
+
+    const RIGHTS_OK: &str = r#"{"meta":{"status":201},"data":{"contentUrl":"https://delivery.domand.nicovideo.jp/x/master.m3u8","createTime":"a","expireTime":"b"}}"#;
+
+    fn v4_body_with_key(expire: &str, key: &str) -> String {
+        let mut v: Value = serde_json::from_str(&v4_body_with_hls(expire)).unwrap();
+        v["data"]["media"]["accessRightKey"] = Value::String(key.into());
+        v.to_string()
+    }
+
+    fn page_with_key(key: &str) -> WatchPageData {
+        let mut page =
+            parse_watch_v4_response(v4_body_with_hls("2000-01-01T00:00:00+00:00").as_bytes())
+                .unwrap();
+        page.domand.as_mut().unwrap().access_right_key = key.into();
+        page
+    }
+
+    fn rights_outputs() -> Vec<(String, String)> {
+        vec![(
+            "video-h264-720p".to_string(),
+            "audio-aac-192kbps".to_string(),
+        )]
+    }
+
+    #[tokio::test]
+    async fn resolve_hls_retries_once_with_fresh_watch_data_after_a_rejected_key() {
+        let mut server = mockito::Server::new_async().await;
+        let rejected = server
+            .mock("POST", "/v1/watch/sm41984256/access-rights/hls")
+            .match_query(mockito::Matcher::Any)
+            .match_header("x-access-right-key", "expired-key")
+            .with_status(400)
+            .with_body(r#"{"meta":{"status":400,"errorCode":"INVALID_PARAMETER"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let refetch = server
+            .mock("POST", "/v4/watch/sm41984256")
+            .with_status(200)
+            .with_header("set-cookie", "domand_bid=fresh-bid; Path=/")
+            .with_body(v4_body_with_key("2000-01-01T00:00:00+00:00", "fresh-key"))
+            .expect(1)
+            .create_async()
+            .await;
+        let accepted = server
+            .mock("POST", "/v1/watch/sm41984256/access-rights/hls")
+            .match_query(mockito::Matcher::Any)
+            .match_header("x-access-right-key", "fresh-key")
+            .match_header("cookie", "domand_bid=fresh-bid")
+            .with_status(201)
+            .with_body(RIGHTS_OK)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let session = Arc::new(SessionStore::empty());
+        session.set_domand_bid("playing-bid".into());
+        let client = client_for(&server, Arc::clone(&session));
+        let hls = client
+            .resolve_hls(&page_with_key("expired-key"), &rights_outputs())
+            .await
+            .expect("retry");
+        rejected.assert_async().await;
+        refetch.assert_async().await;
+        accepted.assert_async().await;
+        assert!(hls.content_url.ends_with("master.m3u8"));
+    }
+
+    #[tokio::test]
+    async fn resolve_hls_retry_takes_the_preissued_hls_of_the_refetch() {
+        let mut server = mockito::Server::new_async().await;
+        let rejected = server
+            .mock("POST", "/v1/watch/sm41984256/access-rights/hls")
+            .match_query(mockito::Matcher::Any)
+            .with_status(400)
+            .with_body(r#"{"meta":{"status":400,"errorCode":"INVALID_PARAMETER"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let refetch = server
+            .mock("POST", "/v4/watch/sm41984256")
+            .with_status(200)
+            .with_header("set-cookie", "domand_bid=fresh-bid; Path=/")
+            .with_body(v4_body_with_hls("2999-01-01T00:00:00+00:00"))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let session = Arc::new(SessionStore::empty());
+        let client = client_for(&server, Arc::clone(&session));
+        let hls = client
+            .resolve_hls(&page_with_key("expired-key"), &rights_outputs())
+            .await
+            .expect("preissued");
+        rejected.assert_async().await;
+        refetch.assert_async().await;
+        assert!(hls
+            .content_url
+            .starts_with("https://delivery.domand.nicovideo.jp/hlsbid/"));
+    }
+
+    #[tokio::test]
+    async fn resolve_hls_gives_up_after_one_retry() {
+        let mut server = mockito::Server::new_async().await;
+        let failing = server
+            .mock("POST", "/v1/watch/sm41984256/access-rights/hls")
+            .match_query(mockito::Matcher::Any)
+            .with_status(500)
+            .with_body(r#"{"meta":{"status":500,"errorCode":"INTERNAL_SERVER_ERROR"}}"#)
+            .expect(2)
+            .create_async()
+            .await;
+        let refetch = server
+            .mock("POST", "/v4/watch/sm41984256")
+            .with_status(200)
+            .with_header("set-cookie", "domand_bid=fresh-bid; Path=/")
+            .with_body(v4_body_with_key("2000-01-01T00:00:00+00:00", "fresh-key"))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let session = Arc::new(SessionStore::empty());
+        let client = client_for(&server, Arc::clone(&session));
+        let err = client
+            .resolve_hls(&page_with_key("some-key"), &rights_outputs())
+            .await
+            .unwrap_err();
+        failing.assert_async().await;
+        refetch.assert_async().await;
+        assert!(
+            matches!(err, ApiError::ServerError { status: 500, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_hls_does_not_retry_other_client_errors() {
+        let mut server = mockito::Server::new_async().await;
+        let forbidden = server
+            .mock("POST", "/v1/watch/sm41984256/access-rights/hls")
+            .match_query(mockito::Matcher::Any)
+            .with_status(403)
+            .with_body(r#"{"meta":{"status":403,"errorCode":"FORBIDDEN"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let refetch = server
+            .mock("POST", "/v4/watch/sm41984256")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let session = Arc::new(SessionStore::empty());
+        let client = client_for(&server, Arc::clone(&session));
+        let err = client
+            .resolve_hls(&page_with_key("some-key"), &rights_outputs())
+            .await
+            .unwrap_err();
+        forbidden.assert_async().await;
+        refetch.assert_async().await;
+        assert!(
+            matches!(err, ApiError::ServerError { status: 403, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_hls_success_skips_the_refetch() {
+        let mut server = mockito::Server::new_async().await;
+        let rights = server
+            .mock("POST", "/v1/watch/sm41984256/access-rights/hls")
+            .match_query(mockito::Matcher::Any)
+            .match_header("cookie", "domand_bid=playing-bid")
+            .with_status(201)
+            .with_body(RIGHTS_OK)
+            .expect(1)
+            .create_async()
+            .await;
+        let refetch = server
+            .mock("POST", "/v4/watch/sm41984256")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let session = Arc::new(SessionStore::empty());
+        session.set_domand_bid("playing-bid".into());
+        let client = client_for(&server, Arc::clone(&session));
+        let hls = client
+            .resolve_hls(&page_with_key("fresh-key"), &rights_outputs())
+            .await
+            .expect("rights");
+        rights.assert_async().await;
+        refetch.assert_async().await;
+        assert!(hls.content_url.ends_with("master.m3u8"));
+        assert_eq!(session.domand_bid().as_deref(), Some("playing-bid"));
     }
 
     #[tokio::test]

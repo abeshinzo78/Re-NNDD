@@ -126,6 +126,25 @@ async fn guest_access_rights_fallback_works_without_preissued_hls() {
 }
 
 #[tokio::test]
+#[ignore = "外部ネットワーク (nicovideo.jp) が要る"]
+async fn rejected_access_right_key_recovers_with_fresh_watch_data() {
+    let session = Arc::new(SessionStore::empty());
+    let client = NiconicoWatchClient::new(Arc::clone(&session)).unwrap();
+    let mut page = client.fetch_watch_data("sm9").await.expect("watch v4");
+    page.preissued_hls = None;
+    let domand = page.domand.as_mut().expect("playable media");
+    let key = domand.access_right_key.clone();
+    let (head, signature) = key.rsplit_once('.').expect("JWT");
+    let tail = if signature.ends_with("AAAA") {
+        "BBBB"
+    } else {
+        "AAAA"
+    };
+    domand.access_right_key = format!("{head}.{}{tail}", &signature[..signature.len() - 4]);
+    play_through("rejected key sm9", &page, &client, &session).await;
+}
+
+#[tokio::test]
 #[ignore = "外部ネットワーク + NNDD_TEST_COOKIE が要る"]
 async fn logged_in_playback_lazy_series_and_comments() {
     let Some(session) = logged_in_session() else {
