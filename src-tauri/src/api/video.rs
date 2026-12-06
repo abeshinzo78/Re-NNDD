@@ -13,9 +13,9 @@ use crate::error::ApiError;
 const WATCH_URL_BASE: &str = "https://www.nicovideo.jp/watch/";
 const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
 const NICOVIDEO_ORIGIN: &str = "https://www.nicovideo.jp";
-const FRONTEND_ID: &str = "6";
-const FRONTEND_VERSION: &str = "0";
-const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
+pub(crate) const FRONTEND_ID: &str = "6";
+pub(crate) const FRONTEND_VERSION: &str = "0";
+pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -80,7 +80,7 @@ pub fn html_unescape(s: &str) -> String {
     result
 }
 
-fn random_action_track_id() -> String {
+pub(crate) fn random_action_track_id() -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut rng = rand::thread_rng();
     let mut id = String::with_capacity(10);

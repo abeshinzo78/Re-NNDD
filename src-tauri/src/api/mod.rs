@@ -9,6 +9,7 @@ pub mod search;
 pub mod storyboard;
 pub mod suggest;
 pub mod thumbinfo;
+pub mod thumbnail;
 pub mod types;
 pub mod video;
 pub mod watch_history;

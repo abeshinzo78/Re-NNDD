@@ -435,19 +435,7 @@ fn parse_related_videos(json: serde_json::Value) -> Result<Vec<RelatedVideoItem>
 }
 
 use crate::api::thumbinfo::ACCEPT as THUMBINFO_ACCEPT;
-
-fn parse_thumbnail_url_from_xml(xml: &str) -> Option<String> {
-    let start_tag = "<thumbnail_url>";
-    let end_tag = "</thumbnail_url>";
-    let start = xml.find(start_tag)? + start_tag.len();
-    let end = xml[start..].find(end_tag)? + start;
-    let url = xml[start..end].trim();
-    if url.is_empty() {
-        None
-    } else {
-        Some(url.to_string())
-    }
-}
+use crate::api::thumbnail::{ThumbResolution, ThumbnailResolver};
 
 #[tauri::command]
 pub async fn resolve_thumbnail_url(
@@ -455,25 +443,11 @@ pub async fn resolve_thumbnail_url(
     store: State<'_, Arc<SessionStore>>,
 ) -> Result<Option<String>> {
     validate_video_id(&video_id)?;
-    let client = build_nv_client()?;
-    let url = format!("https://ext.nicovideo.jp/api/getthumbinfo/{video_id}");
-
-    let mut req = client.get(&url).header(header::ACCEPT, THUMBINFO_ACCEPT);
-    if let Some(c) = store.cookie_header() {
-        req = req.header(header::COOKIE, c);
-    }
-
-    let resp = req.send().await.map_err(crate::error::ApiError::from)?;
-    let status = resp.status();
-    let body = resp.text().await.map_err(crate::error::ApiError::from)?;
-
-    if !status.is_success() {
-        let preview: String = body.chars().take(200).collect();
-        tracing::warn!(%url, %status, body = %preview, "resolve_thumbnail_url");
-        return Err(AppError::Other(format!("サムネ解決 API エラー ({status})")));
-    }
-
-    Ok(parse_thumbnail_url_from_xml(&body))
+    let resolver = ThumbnailResolver::new(Arc::clone(&store)).map_err(AppError::from)?;
+    Ok(match resolver.resolve(&video_id).await {
+        ThumbResolution::Found(url) => Some(url),
+        ThumbResolution::NotFound | ThumbResolution::Unresolved => None,
+    })
 }
 
 #[tauri::command]
@@ -4230,34 +4204,6 @@ mod tests {
     fn validate_video_id_rejects_overlong() {
         let long = "a".repeat(65);
         assert!(validate_video_id(&long).is_err());
-    }
-
-    #[test]
-    fn parse_thumbnail_url_extracts_plain_and_hashed() {
-        let plain = r#"<nicovideo_thumb_response status="ok"><thumb>
-            <thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/6857306/6857306</thumbnail_url>
-            </thumb></nicovideo_thumb_response>"#;
-        assert_eq!(
-            parse_thumbnail_url_from_xml(plain).as_deref(),
-            Some("https://nicovideo.cdn.nimg.jp/thumbnails/6857306/6857306")
-        );
-        let hashed = "<thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/46425662/46425662.53524752</thumbnail_url>";
-        assert_eq!(
-            parse_thumbnail_url_from_xml(hashed).as_deref(),
-            Some("https://nicovideo.cdn.nimg.jp/thumbnails/46425662/46425662.53524752")
-        );
-    }
-
-    #[test]
-    fn parse_thumbnail_url_handles_deleted_and_empty() {
-        let deleted = r#"<nicovideo_thumb_response status="fail"><error>
-            <code>DELETED</code></error></nicovideo_thumb_response>"#;
-        assert_eq!(parse_thumbnail_url_from_xml(deleted), None);
-        assert_eq!(
-            parse_thumbnail_url_from_xml("<thumbnail_url></thumbnail_url>"),
-            None
-        );
-        assert_eq!(parse_thumbnail_url_from_xml(""), None);
     }
 
     #[test]

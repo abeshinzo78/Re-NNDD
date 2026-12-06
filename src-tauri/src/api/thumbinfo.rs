@@ -6,6 +6,48 @@ use crate::api::video::html_unescape;
 
 pub const ACCEPT: &str = "application/xml, text/xml, */*;q=0.8";
 
+pub fn parse_thumbnail_url_from_xml(xml: &str) -> Option<String> {
+    let start_tag = "<thumbnail_url>";
+    let end_tag = "</thumbnail_url>";
+    let start = xml.find(start_tag)? + start_tag.len();
+    let end = xml[start..].find(end_tag)? + start;
+    let url = xml[start..end].trim();
+    if url.is_empty() {
+        None
+    } else {
+        Some(url.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThumbinfoOutcome {
+    Found(String),
+    NotFound,
+    Unknown,
+}
+
+pub fn parse_thumbinfo_outcome(xml: &str) -> ThumbinfoOutcome {
+    let status = status_regex()
+        .captures(xml)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string());
+    match status.as_deref() {
+        Some("ok") => match parse_thumbnail_url_from_xml(xml) {
+            Some(url) => ThumbinfoOutcome::Found(url),
+            None => ThumbinfoOutcome::Unknown,
+        },
+        Some("fail") => match error_code_regex()
+            .captures(xml)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str())
+        {
+            Some("DELETED" | "NOT_FOUND") => ThumbinfoOutcome::NotFound,
+            _ => ThumbinfoOutcome::Unknown,
+        },
+        _ => ThumbinfoOutcome::Unknown,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThumbTag {
     pub name: String,
@@ -17,6 +59,15 @@ fn status_regex() -> &'static Regex {
     fn build() -> Regex {
         Regex::new(r#"<nicovideo_thumb_response[^>]*\bstatus="([a-z]+)""#)
             .expect("static regex compiles")
+    }
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(build)
+}
+
+fn error_code_regex() -> &'static Regex {
+    #[allow(clippy::expect_used)]
+    fn build() -> Regex {
+        Regex::new(r"<error>\s*<code>\s*([A-Z_]+)\s*</code>").expect("static regex compiles")
     }
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(build)
@@ -77,6 +128,76 @@ pub fn parse_thumbinfo_tags(xml: &str) -> Option<Vec<ThumbTag>> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outcome_found_for_ok_with_url() {
+        let xml = r#"<nicovideo_thumb_response status="ok"><thumb>
+            <thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/6857306/6857306</thumbnail_url>
+            </thumb></nicovideo_thumb_response>"#;
+        assert_eq!(
+            parse_thumbinfo_outcome(xml),
+            ThumbinfoOutcome::Found(
+                "https://nicovideo.cdn.nimg.jp/thumbnails/6857306/6857306".to_string()
+            )
+        );
+        let hashed = "<thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/46425662/46425662.53524752</thumbnail_url>";
+        assert_eq!(
+            parse_thumbnail_url_from_xml(hashed).as_deref(),
+            Some("https://nicovideo.cdn.nimg.jp/thumbnails/46425662/46425662.53524752")
+        );
+    }
+
+    #[test]
+    fn outcome_not_found_for_fail() {
+        let deleted = r#"<nicovideo_thumb_response status="fail"><error>
+            <code>DELETED</code></error></nicovideo_thumb_response>"#;
+        assert_eq!(parse_thumbinfo_outcome(deleted), ThumbinfoOutcome::NotFound);
+        let not_found = r#"<nicovideo_thumb_response status="fail"><error>
+            <code>NOT_FOUND</code></error></nicovideo_thumb_response>"#;
+        assert_eq!(
+            parse_thumbinfo_outcome(not_found),
+            ThumbinfoOutcome::NotFound
+        );
+    }
+
+    #[test]
+    fn outcome_not_found_for_real_fail_responses() {
+        let deleted = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<nicovideo_thumb_response status=\"fail\"><error><code>DELETED</code><description>deleted</description></error></nicovideo_thumb_response>";
+        assert_eq!(parse_thumbinfo_outcome(deleted), ThumbinfoOutcome::NotFound);
+        let not_found = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<nicovideo_thumb_response status=\"fail\"><error><code>NOT_FOUND</code><description>not found or invalid</description></error></nicovideo_thumb_response>";
+        assert_eq!(
+            parse_thumbinfo_outcome(not_found),
+            ThumbinfoOutcome::NotFound
+        );
+    }
+
+    #[test]
+    fn outcome_unknown_for_other_fail_codes() {
+        let busy = r#"<nicovideo_thumb_response status="fail"><error><code>MAINTENANCE</code></error></nicovideo_thumb_response>"#;
+        assert_eq!(parse_thumbinfo_outcome(busy), ThumbinfoOutcome::Unknown);
+        let no_code = r#"<nicovideo_thumb_response status="fail"></nicovideo_thumb_response>"#;
+        assert_eq!(parse_thumbinfo_outcome(no_code), ThumbinfoOutcome::Unknown);
+    }
+
+    #[test]
+    fn outcome_unknown_for_garbage_and_empty_url() {
+        assert_eq!(parse_thumbinfo_outcome(""), ThumbinfoOutcome::Unknown);
+        assert_eq!(
+            parse_thumbinfo_outcome("<html></html>"),
+            ThumbinfoOutcome::Unknown
+        );
+        assert_eq!(
+            parse_thumbinfo_outcome(
+                "<nicovideo_thumb_response status=\"ok\"><thumb></thumb></nicovideo_thumb_response>"
+            ),
+            ThumbinfoOutcome::Unknown
+        );
+        assert_eq!(
+            parse_thumbnail_url_from_xml("<thumbnail_url></thumbnail_url>"),
+            None
+        );
+        assert_eq!(parse_thumbnail_url_from_xml(""), None);
+    }
 
     #[test]
     fn reads_tags_with_lock_state() {
