@@ -1,17 +1,3 @@
-//! 公式 Android アプリ (9.19.0) の解析で見つけた経路を、本物の niconico に通す。
-//!
-//! - 検索サジェスト (`sug.search.nicovideo.jp`) とコンテンツツリーはログイン不要
-//! - ストーリーボード・視聴者 NG 設定・再生位置の保存は `user_session` が要る
-//!
-//! 資格情報はリポジトリに置かないので環境変数から受け取り、未設定ならログイン系の
-//! テストはスキップする。**再生位置のテストはそのアカウントの sm9 の再生位置を
-//! 書き換える** (視聴履歴に sm9 が残る)。
-//!
-//! ```sh
-//! NNDD_TEST_COOKIE='user_session=user_session_...' \
-//!   cargo test --test niconico_apk_features_live -- --ignored --nocapture --test-threads=1
-//! ```
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
@@ -52,11 +38,9 @@ async fn contents_tree_lists_parents_and_children() {
     assert!(sm9.children.len() <= 15);
     assert!(sm9.children.iter().all(|v| !v.id.is_empty()));
 
-    // 親作品を登録している動画 (RTA の part2 → part1)。
     let child = client.fetch("sm32302688").await.expect("tree with parents");
     assert!(child.parents.iter().any(|v| v.id == "sm32300945"));
 
-    // 削除済みは空配列で返る。
     let deleted = client.fetch("sm1").await.expect("deleted video");
     assert!(deleted.parents.is_empty() && deleted.children.is_empty());
 }
@@ -64,7 +48,6 @@ async fn contents_tree_lists_parents_and_children() {
 #[tokio::test]
 #[ignore = "外部ネットワーク + NNDD_TEST_COOKIE が要る"]
 async fn storyboard_is_issued_for_logged_in_sessions() {
-    // ゲストでは出せない (問い合わせもしない)。
     let guest = NiconicoWatchClient::new(Arc::new(SessionStore::empty())).unwrap();
     assert_eq!(
         guest.fetch_storyboard("sm9", None, None).await.unwrap(),
@@ -81,7 +64,6 @@ async fn storyboard_is_issued_for_logged_in_sessions() {
     assert!(page.is_storyboard_available);
     let bid_before = session.domand_bid();
 
-    // 再生時と同じ鍵で発行する (HLS を出した後でも通る)。
     let key = page.domand.as_ref().unwrap().access_right_key.clone();
     let sb = watch
         .fetch_storyboard("sm9", Some(&key), page.watch_track_id.as_deref())
@@ -100,7 +82,6 @@ async fn storyboard_is_issued_for_logged_in_sessions() {
     assert!(sb.columns > 0 && sb.rows > 0 && sb.interval_ms > 0);
     assert!(!sb.images.is_empty());
 
-    // スプライトは Cookie も Referer も無しで取れる (WebView の <img> に直接渡す前提)。
     let http = reqwest::Client::new();
     let resp = http.get(&sb.images[0].url).send().await.unwrap();
     assert!(resp.status().is_success(), "{}", resp.status());
@@ -112,7 +93,6 @@ async fn storyboard_is_issued_for_logged_in_sessions() {
         .to_string();
     assert!(ct.starts_with("image/"), "{ct}");
 
-    // 鍵が通らない時は視聴データを取り直す。その時も再生中の domand_bid は変えない。
     let again = watch
         .fetch_storyboard("sm9", Some("not-a-valid-key"), None)
         .await
@@ -163,7 +143,6 @@ async fn playback_position_is_saved_for_logged_in_sessions() {
         .save_playback_position("sm9", 30.5)
         .await
         .expect("PUT playback-position");
-    // 見終わった扱い (Web プレイヤーは終了時に 0 を送る)。
     client
         .save_playback_position("sm9", 0.0)
         .await

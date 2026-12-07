@@ -1,10 +1,3 @@
-//! Snapshot Search API v2 client.
-//!
-//! Endpoint: `https://snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search`
-//! Spec: <https://site.nicovideo.jp/search-api-docs/snapshot>
-//!
-//! Note: API is non-commercial use only and requires a User-Agent header.
-
 use async_trait::async_trait;
 use reqwest::{header, StatusCode};
 use serde_json::Value;
@@ -16,7 +9,6 @@ use crate::api::types::{
 };
 use crate::error::ApiError;
 
-/// Hard cap from the API spec. Going over yields HTTP 400.
 pub const MAX_OFFSET: u32 = 100_000;
 pub const MAX_LIMIT: u32 = 100;
 pub const MAX_CONTEXT_LEN: usize = 40;
@@ -24,13 +16,10 @@ pub const MAX_CONTEXT_LEN: usize = 40;
 const PRODUCTION_BASE: &str = "https://snapshot.search.nicovideo.jp";
 const SEARCH_PATH: &str = "/api/v2/snapshot/video/contents/search";
 
-/// nvapi (the API niconico's own web client uses) base + search path.
 const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
 const NVAPI_SEARCH_PATH: &str = "/v2/search/video";
-/// Niconico browser frontend signature. nvapi rejects requests without it.
 const NV_FRONTEND_ID: &str = "6";
 const NV_FRONTEND_VERSION: &str = "0";
-/// nvapi is UA-sniffy; a `reqwest/…` UA gets empty arrays back.
 const NV_BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
@@ -39,7 +28,6 @@ pub trait SearchApi: Send + Sync {
     async fn search(&self, query: &SearchQuery) -> Result<SearchResponse, ApiError>;
 }
 
-/// Production client for the niconico Snapshot Search API.
 pub struct SnapshotSearchClient {
     http: reqwest::Client,
     base_url: Url,
@@ -47,14 +35,11 @@ pub struct SnapshotSearchClient {
 }
 
 impl SnapshotSearchClient {
-    /// Construct a client pointed at the production endpoint with default UA.
     pub fn new() -> Result<Self, ApiError> {
         let user_agent = default_user_agent();
         Self::with_base_url(PRODUCTION_BASE, &user_agent)
     }
 
-    /// Construct a client with an explicit base URL — used by tests against
-    /// `mockito` and by anyone routing through a local proxy.
     pub fn with_base_url(base_url: &str, user_agent: &str) -> Result<Self, ApiError> {
         let base_url = Url::parse(base_url)?;
         let http = reqwest::Client::builder().user_agent(user_agent).build()?;
@@ -98,8 +83,6 @@ impl SnapshotSearchClient {
                 let key = format!("filters[{}][{}]", clause.field.as_str(), clause.op.as_key());
                 pairs.append_pair(&key, &clause.value);
             }
-            // `_sort` は必須 (無いと 400 "sort field is empty for _sort")。
-            // 指定が無ければ再生数の多い順にする (UI の「人気順」と同じ近似)。
             let sort = query.sort.clone().unwrap_or(SortSpec {
                 field: SearchField::ViewCounter,
                 direction: SortDirection::Desc,
@@ -149,33 +132,17 @@ impl SearchApi for SnapshotSearchClient {
     }
 }
 
-/// Production client for niconico's internal `nvapi /v2/search/video`.
-///
-/// This is the search endpoint the niconico web client calls. Compared with
-/// the public Snapshot Search API it indexes more content (e.g. shorts),
-/// exposes a native popularity sort (`hot`), and — when given the logged-in
-/// `user_session` cookie — returns results that respect the viewer's account
-/// (sensitive content visibility, etc.). It speaks the same [`SearchQuery`] /
-/// [`SearchResponse`] vocabulary so callers can swap it for
-/// [`SnapshotSearchClient`] transparently; the snapshot-specific notions
-/// (`targets`, `_context`) are mapped or ignored as documented below.
 pub struct NvapiSearchClient {
     http: reqwest::Client,
     base_url: Url,
-    /// Optional `Cookie:` header value (e.g. `user_session=…`). When set, the
-    /// search is performed as the logged-in user.
     cookie: Option<String>,
 }
 
 impl NvapiSearchClient {
-    /// Construct a client pointed at the production endpoint. `cookie` is the
-    /// `Cookie:` header value to attach (typically `SessionStore::cookie_header`).
     pub fn new(cookie: Option<String>) -> Result<Self, ApiError> {
         Self::with_base_url(NVAPI_BASE, cookie)
     }
 
-    /// Construct a client with an explicit base URL — used by tests against
-    /// `mockito`.
     pub fn with_base_url(base_url: &str, cookie: Option<String>) -> Result<Self, ApiError> {
         let base_url = Url::parse(base_url)?;
         let http = reqwest::Client::builder()
@@ -191,20 +158,10 @@ impl NvapiSearchClient {
 
     fn build_url(&self, query: &SearchQuery) -> Result<Url, ApiError> {
         let mut url = self.base_url.join(NVAPI_SEARCH_PATH)?;
-        // `validate_nvapi` guarantees `limit >= 1`, so this never divides by
-        // zero. nvapi is page-based (1-origin) while the snapshot query is
-        // offset-based, so translate.
         let page = query.offset / query.limit + 1;
         let (sort_key, sort_order) = map_sort(query.sort.as_ref());
         {
             let mut pairs = url.query_pairs_mut();
-            // The snapshot `targets` concept (title/description/tags) has no
-            // direct nvapi analogue: `keyword` already matches across
-            // title/tags/description. The one meaningful mapping is an
-            // exact-tag search. The form's default target is `title`, so key
-            // off *presence* of `tagsExact` (not it being the sole target) —
-            // otherwise toggling 「タグ完全一致」 on top of the default would
-            // silently fall through to a broad keyword search.
             if query.targets.contains(&SearchTarget::TagsExact) {
                 pairs.append_pair("tag", &query.q);
             } else {
@@ -214,8 +171,6 @@ impl NvapiSearchClient {
             pairs.append_pair("sortOrder", sort_order);
             pairs.append_pair("pageSize", &query.limit.to_string());
             pairs.append_pair("page", &page.to_string());
-            // Mirror the web client: surface sensitive content as masked
-            // rather than dropping it from the result set.
             pairs.append_pair("sensitiveContents", "mask");
         }
         Ok(url)
@@ -264,9 +219,6 @@ impl SearchApi for NvapiSearchClient {
     }
 }
 
-/// Map a snapshot [`SortSpec`] to nvapi's `(sortKey, sortOrder)` pair.
-/// Unknown/absent sorts fall back to nvapi's native popularity (`hot`), which
-/// requires `sortOrder=none`.
 fn map_sort(sort: Option<&SortSpec>) -> (&'static str, &'static str) {
     let Some(spec) = sort else {
         return ("hot", "none");
@@ -279,7 +231,6 @@ fn map_sort(sort: Option<&SortSpec>) -> (&'static str, &'static str) {
         SearchField::StartTime => "registeredAt",
         SearchField::LengthSeconds => "duration",
         SearchField::LastCommentTime => "lastCommentTime",
-        // Anything else has no nvapi sort key — use the default popularity sort.
         _ => return ("hot", "none"),
     };
     let order = match spec.direction {
@@ -302,12 +253,8 @@ fn validate_nvapi(query: &SearchQuery) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Project an nvapi `data.items[]` entry onto the snapshot [`SearchHit`] shape
-/// so the rest of the app (and the frontend cards) need not care which engine
-/// produced the row.
 fn nvapi_item_to_hit(v: &Value) -> Option<SearchHit> {
     let content_id = v.get("id").and_then(Value::as_str).map(String::from);
-    // Skip rows without a usable content id — they can't be played or DL'd.
     content_id.as_ref()?;
 
     let count = v.get("count");
@@ -316,8 +263,6 @@ fn nvapi_item_to_hit(v: &Value) -> Option<SearchHit> {
     let thumbnail_url = v
         .get("thumbnail")
         .and_then(|t| {
-            // Prefer the stable `url`; `listingUrl` can be a signed URL that
-            // expires (mirrors build_user_video_item / ranking ordering).
             t.get("url")
                 .or_else(|| t.get("listingUrl"))
                 .or_else(|| t.get("middleUrl"))
@@ -330,8 +275,6 @@ fn nvapi_item_to_hit(v: &Value) -> Option<SearchHit> {
     let owner_type = owner
         .and_then(|o| o.get("ownerType"))
         .and_then(Value::as_str);
-    // owner.id comes back as a number or a numeric string depending on the
-    // endpoint version — accept both.
     let owner_id = owner.and_then(|o| o.get("id")).and_then(|x| {
         x.as_i64()
             .or_else(|| x.as_str().and_then(|s| s.parse::<i64>().ok()))
@@ -363,7 +306,6 @@ fn nvapi_item_to_hit(v: &Value) -> Option<SearchHit> {
         comment_counter: count_of("comment"),
         last_comment_time: None,
         category_tags: None,
-        // nvapi search rows don't carry the tag list; leave it unset.
         tags: None,
         genre: None,
         content_type: v
@@ -523,7 +465,6 @@ mod tests {
         assert_eq!(qs.get("_offset").map(String::as_str), Some("0"));
         assert_eq!(qs.get("_limit").map(String::as_str), Some("10"));
         assert!(qs.contains_key("_context"));
-        // 並び順の指定が無くても `_sort` は必ず付ける (API が必須にしている)。
         assert_eq!(qs.get("_sort").map(String::as_str), Some("-viewCounter"));
     }
 
@@ -538,7 +479,6 @@ mod tests {
         });
         let url = client.build_url(&q).unwrap();
         let raw = url.as_str();
-        // url crate percent-encodes brackets; assert on either form.
         assert!(
             raw.contains("filters[viewCounter][gte]=1000")
                 || raw.contains("filters%5BviewCounter%5D%5Bgte%5D=1000"),
@@ -596,7 +536,6 @@ mod tests {
     #[test]
     fn nvapi_map_sort_defaults_to_hot() {
         assert_eq!(map_sort(None), ("hot", "none"));
-        // A field with no nvapi key also falls back to hot.
         assert_eq!(
             map_sort(Some(&SortSpec {
                 field: SearchField::Genre,
@@ -629,7 +568,7 @@ mod tests {
         let client = NvapiSearchClient::with_base_url("https://example.test", None).unwrap();
         let mut q = baseline();
         q.limit = 20;
-        q.offset = 40; // page 3 at pageSize 20
+        q.offset = 40;
         q.sort = Some(SortSpec {
             field: SearchField::ViewCounter,
             direction: SortDirection::Desc,
@@ -648,8 +587,6 @@ mod tests {
     #[test]
     fn nvapi_build_url_uses_tag_when_exact_tag_present() {
         let client = NvapiSearchClient::with_base_url("https://example.test", None).unwrap();
-        // The default form target is `title`; toggling tagsExact on top of it
-        // must still produce an exact-tag search, not a broad keyword search.
         let mut q = baseline();
         q.targets = vec![SearchTarget::Title, SearchTarget::TagsExact];
         let url = client.build_url(&q).unwrap();

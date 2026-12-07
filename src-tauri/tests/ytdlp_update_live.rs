@@ -1,23 +1,9 @@
-//! yt-dlp アップデート追従の実ネットワーク検証。
-//!
-//! GitHub に実際に繋いで「最新版の解決 → SHA2-256SUMS の照合 → 資産 DL →
-//! 実行権付与 → `--version` で動作確認」までを通す。モックでは踏めない
-//! 実物のリダイレクト・資産名・ハッシュ形式を確かめるのが目的。
-//!
-//! 外部ネットワークに依存するので既定では走らせない (CI を不安定にしない)。
-//! 手で回すときは:
-//!
-//! ```sh
-//! cargo test --test ytdlp_update_live -- --ignored --nocapture
-//! ```
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use nndd_next_lib::downloader::ytdlp_update::{
     asset_name, probe_version, UpdateChannel, UpdateClient, YtdlpVersion,
 };
 
-/// stable / nightly の両方で「最新版が解決でき、資産 URL が組み立つ」こと。
 #[tokio::test]
 #[ignore = "外部ネットワーク (github.com) が要る"]
 async fn resolves_latest_release_for_both_channels() {
@@ -36,7 +22,6 @@ async fn resolves_latest_release_for_both_channels() {
             info.asset_url
         );
 
-        // 資産 URL はこのプラットフォーム向けの名前で終わること。
         assert!(
             info.asset_url.ends_with(asset_name()),
             "asset_url が {} で終わっていない: {}",
@@ -50,7 +35,6 @@ async fn resolves_latest_release_for_both_channels() {
             info.release_url
         );
 
-        // nightly は 4 要素 (yyyy.mm.dd.HHMMSS)、stable は 3 要素。
         match channel {
             UpdateChannel::Nightly => assert!(
                 info.version.is_nightly(),
@@ -66,7 +50,6 @@ async fn resolves_latest_release_for_both_channels() {
     }
 }
 
-/// 実物の `SHA2-256SUMS` から、このプラットフォーム向け資産のハッシュが引けること。
 #[tokio::test]
 #[ignore = "外部ネットワーク (github.com) が要る"]
 async fn reads_the_real_sha256_sums() {
@@ -86,10 +69,6 @@ async fn reads_the_real_sha256_sums() {
         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
 }
 
-/// インストール経路まるごと: DL → ハッシュ照合 → chmod → `--version`。
-///
-/// `install_update_run` は Tauri の `AppHandle` を要求するのでここでは呼べない。
-/// その中身と同じ順序を手で組んで、実物のバイナリで通ることを確かめる。
 #[tokio::test]
 #[ignore = "外部ネットワーク (github.com) が要る / 数十 MB DL する"]
 async fn downloads_verifies_and_runs_the_real_binary() {
@@ -106,7 +85,6 @@ async fn downloads_verifies_and_runs_the_real_binary() {
     let mut last = 0u64;
     let got = client
         .download_asset(&info.asset_url, &dest, |done, total| {
-            // 進捗が単調に増えること (0 から始まり戻らない)。
             assert!(done >= last, "進捗が巻き戻った: {last} -> {done}");
             last = done;
             if let Some(t) = total {
@@ -130,7 +108,6 @@ async fn downloads_verifies_and_runs_the_real_binary() {
         assert_eq!(want, got.sha256, "リリース同梱のハッシュと一致しない");
     }
 
-    // 実行権を立てて動くことを確認する (install_update_run と同じ順序)。
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -146,7 +123,6 @@ async fn downloads_verifies_and_runs_the_real_binary() {
     );
 }
 
-/// 実物の tag が `YtdlpVersion` で読めて、古い版より新しいと判定されること。
 #[tokio::test]
 #[ignore = "外部ネットワーク (github.com) が要る"]
 async fn latest_is_newer_than_an_old_release() {
@@ -156,7 +132,6 @@ async fn latest_is_newer_than_an_old_release() {
         .await
         .expect("latest")
         .version;
-    // yt-dlp の初期リリース近辺。これより古くなることはない。
     let ancient = YtdlpVersion::parse("2021.01.08").expect("parse");
     assert!(latest > ancient, "{latest} <= {ancient}");
 }

@@ -330,8 +330,6 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    /* サムネ上の暗オーバレイ。文字色も on-overlay (白) で固定して
-       classic 時に accent-soft(暗青) で読めなくなる問題を防ぐ。 */
     background: var(--theme-overlay-medium);
     border-radius: 0 0 4px 4px;
     padding: 2px 6px;
@@ -412,9 +410,6 @@
     height: 24px;
     border: none;
     border-radius: 4px;
-    /* サムネ上に重ねる削除ボタン。テーマに関係なく暗オーバレイ +
-       白系文字でコントラストを担保 (旧: text-muted が classic で
-       灰になり半黒地にほぼ見えない問題)。 */
     background: var(--theme-overlay-medium);
     color: var(--theme-on-overlay-muted);
     font-size: 12px;

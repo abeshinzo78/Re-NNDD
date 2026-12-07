@@ -61,7 +61,6 @@ describe('toastStore', () => {
     const oldestId = listToasts()[0].id;
     showToast('t5');
     expect(_count()).toBe(5);
-    // 最古が消えて、新規が末尾に入っている
     expect(listToasts().some((t) => t.id === oldestId)).toBe(false);
     expect(listToasts()[listToasts().length - 1].message).toBe('t5');
   });

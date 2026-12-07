@@ -40,7 +40,6 @@
   import type { PluginInfo } from '$lib/plugins/types';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
 
-  // ========= アカウント =========
   let loggedIn = $state(false);
   let email = $state('');
   let password = $state('');
@@ -52,8 +51,6 @@
   let mfaSession = $state<string | null>(null);
   let otpCode = $state('');
 
-  // niconico に問い合わせた実際のセッション状態。Cookie を持っていても期限切れ
-  // だと多くの API がゲスト扱いで黙って通るので、ここで有効かを見せる。
   let account = $state<AccountState | null>(null);
   let accountChecking = $state(false);
   let loginWindowOpen = $state(false);
@@ -74,7 +71,6 @@
   });
   let accountValid = $derived(loggedIn && account?.state === 'valid');
 
-  // ========= アプリ情報 =========
   let appInfo = $state<AppInfo | null>(null);
 
   async function refreshAccount() {
@@ -134,7 +130,6 @@
     try {
       appInfo = await getAppInfo();
     } catch (e) {
-      // non-fatal
       console.warn('app info', e);
     }
   }
@@ -252,7 +247,6 @@
     }
   }
 
-  // ========= 設定変更 =========
   async function onSettingChange(key: SettingKey, value: unknown) {
     try {
       await setSetting(key, value);
@@ -273,7 +267,6 @@
     return get(def.key as SettingKey) !== def.default;
   }
 
-  // セクション分類 + 並び順
   const SECTIONS: { id: string; label: string; description?: string }[] = [
     { id: 'playback', label: '再生', description: '動画プレイヤーの動作' },
     { id: 'comment', label: 'コメント', description: 'コメ表示の初期値' },
@@ -289,7 +282,6 @@
     { id: 'plugins', label: 'プラグイン', description: 'インストール済みプラグインの管理' },
   ];
 
-  // ========= プラグイン管理 =========
   let plugins = $state<PluginInfo[]>([]);
   let pluginsLoaded = $state(false);
   let pluginBusyId = $state<string | null>(null);
@@ -332,10 +324,6 @@
     pluginBusyId = info.pluginId;
     pluginMessage = null;
     try {
-      // 無効化してからアンインストール (loaded module を確実に解除)。
-      // disable が失敗した場合はここで中止する — 続行すると DB/ファイルだけ
-      // 消えて in-memory に loaded module/寄与だけが残る "幽霊" 状態に
-      // なる (Codex review r3297638380)。
       if (info.enabled) {
         try {
           await disablePlugin(info.pluginId);
@@ -375,7 +363,6 @@
     } catch (e) {
       const msg = String(e);
       if (msg.includes('already installed')) {
-        // 同 ID が既に存在 → 上書き確認
         if (confirm('同じ ID のプラグインが既にインストールされています。上書きしますか?')) {
           try {
             const selected = await openDialog({
@@ -404,10 +391,6 @@
     return await pluginInstallFromZip(path, replace);
   }
 
-  // ========= プラグイン設定 (raw key 経由) =========
-  // 値はプラグイン側 ctx.settings.get/set と同じ `settings` テーブルに保存される。
-  // ホスト UI からの編集は permission チェック不要 (ユーザ操作起点) のため、
-  // dispatcher 経由ではなく raw API で直接保存する。
   async function handlePluginSettingChange(key: string, value: string) {
     try {
       await setRawSetting(key, value);
@@ -450,14 +433,6 @@
     return `${(b / 1024 / 1024 / 1024).toFixed(2)} GB`;
   }
 
-  // ========= yt-dlp アップデート =========
-  //
-  // niconico の仕様変更に追従しているのは yt-dlp 側なので、同梱版が古いままだと
-  // アプリごと DL 不能になる。アプリのリリースを待たずにここから更新できる。
-  //
-  // インストール中の進捗は Rust 側の共有状態を 500ms ポーリングして読む
-  // (このアプリの DL キューと同じ流儀。Tauri イベントは使っていない)。
-
   let ytdlpCheck = $state<YtdlpUpdateCheck | null>(null);
   let ytdlpChecking = $state(false);
   let ytdlpInstalling = $state(false);
@@ -465,19 +440,14 @@
   let ytdlpMessage = $state<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   let ytdlpPollTimer: ReturnType<typeof setInterval> | null = null;
 
-  /** 設定画面で今選ばれているチャンネル (DB 書き込み待ちに依存しないよう明示的に渡す)。 */
   const ytdlpChannel = $derived(get('ytdlp.update_channel') as YtdlpChannel);
 
-  // 起動時の自動チェックが settings に書き残した結果。ページを開いただけで
-  // ネットワークを叩かずに「前回いつ・何が見えたか」を出せる。
-  // チェック / インストール後は `ytdlpCheck` の値で上書き表示する。
   const latestKnownVersion = $derived(
     ytdlpCheck?.latestVersion ?? getRawSetting('ytdlp.latest_known_version') ?? null,
   );
   const lastCheckedLabel = $derived.by(() => {
     const raw = ytdlpCheck?.lastCheckedAt ?? Number(getRawSetting('ytdlp.last_checked_at') ?? NaN);
     if (!Number.isFinite(raw) || raw <= 0) return null;
-    // Rust 側は Unix 秒で書いている。
     return new Date(raw * 1000).toLocaleString();
   });
 
@@ -498,13 +468,6 @@
     }
   }
 
-  /**
-   * 最新版を調べ直して表示を更新する。
-   *
-   * `quiet` を立てると結果メッセージを書かない。インストール / 削除の直後に
-   * 表示を揃えるために呼ぶときは、せっかく出した「インストールしました」を
-   * 「yt-dlp は最新です。」で潰さないよう必ず `quiet` で呼ぶこと。
-   */
   async function refreshYtdlpCheck(options?: { quiet?: boolean }) {
     const quiet = options?.quiet ?? false;
     ytdlpChecking = true;
@@ -526,7 +489,6 @@
         ytdlpMessage = { kind: 'ok', text: 'yt-dlp は最新です。' };
       }
     } catch (e) {
-      // quiet でも失敗は伝える (表示が古いままになるので)。
       ytdlpMessage = { kind: 'error', text: `確認に失敗しました: ${e}` };
     } finally {
       ytdlpChecking = false;
@@ -544,21 +506,16 @@
       version: null,
       message: null,
     };
-    // 進捗ポーリング開始。invoke の解決を待たずに回すことで、DL 中も UI が動く。
     stopYtdlpPolling();
     ytdlpPollTimer = setInterval(() => {
       void ytdlpUpdateStatus()
         .then((p) => {
           ytdlpProgress = p;
         })
-        .catch(() => {
-          /* ポーリング失敗は握り潰す (本体の invoke がエラーを返す) */
-        });
+        .catch(() => {});
     }, 500);
     try {
       const result = await ytdlpInstallUpdate(ytdlpChannel);
-      // 解決結果は Rust 側で invalidate 済み。表示も新しいパス/版に揃える。
-      // 結果メッセージはこの後に出す (quiet 無しだと「最新です」で潰される)。
       await Promise.all([refreshAppInfo(), refreshYtdlpCheck({ quiet: true })]);
       ytdlpMessage = {
         kind: 'ok',
@@ -579,7 +536,6 @@
     ytdlpMessage = null;
     try {
       const removed = await ytdlpRemoveManaged();
-      // インストール時と同じ理由で、表示を揃えてから結果を出す。
       await Promise.all([refreshAppInfo(), refreshYtdlpCheck({ quiet: true })]);
       ytdlpMessage = removed
         ? { kind: 'ok', text: 'アップデート版を削除し、同梱版に戻しました。' }
@@ -609,7 +565,6 @@
           {#if section.description}<p class="hint">{section.description}</p>{/if}
         </header>
         {#if section.id === 'plugins'}
-          <!-- ===== プラグイン管理 (custom render) ===== -->
           {#if pluginMessage}
             <div class="msg {pluginMessage.kind}" style="margin-bottom:12px">
               {pluginMessage.text}
@@ -680,10 +635,6 @@
             </ul>
           {/if}
 
-          <!-- プラグインが register した設定項目 (有効プラグインのみ表示される)。
-               bool/number/select/text 各 kind に対応する編集 UI を提供し、
-               `plugin:<id>:` 名前空間の settings テーブルに直接永続化する。
-               プラグイン側で `ctx.settings.get(key)` で読むと同じ値が読める。 -->
           {#if pluginSettingDefs().length > 0}
             <div class="plugin-settings" style="margin-top:16px">
               <h4 class="hint" style="margin:0 0 8px">プラグインが追加した設定</h4>
@@ -848,7 +799,6 @@
     {/each}
   {/if}
 
-  <!-- アカウント -->
   <div class="card">
     <header>
       <h3>アカウント</h3>
@@ -962,7 +912,6 @@
     </details>
   </div>
 
-  <!-- yt-dlp アップデート -->
   <div class="card">
     <header>
       <h3>yt-dlp のアップデート</h3>
@@ -1099,7 +1048,6 @@
     {/if}
   </div>
 
-  <!-- アプリ情報 -->
   <div class="card">
     <header>
       <h3>アプリ情報</h3>
@@ -1249,7 +1197,6 @@
   .reset-btn:hover {
     background: var(--theme-surface-3);
   }
-  /* number/text inputs */
   input[type='number'],
   input[type='text'],
   input[type='email'],
@@ -1268,7 +1215,6 @@
     outline: none;
     border-color: var(--theme-border-focus);
   }
-  /* toggle switch */
   .switch {
     position: relative;
     display: inline-block;
@@ -1309,7 +1255,6 @@
     background: var(--theme-surface-2);
   }
 
-  /* status / login / cookie */
   .status {
     display: flex;
     align-items: center;
@@ -1375,7 +1320,6 @@
     padding: 0;
     margin-left: auto;
   }
-  /* 右寄せは先頭のリンクだけ (再確認・ログアウトを並べて右端に置く) */
   .status .link + .link {
     margin-left: 0;
   }
@@ -1487,7 +1431,6 @@
     padding: 0 4px;
     font-size: 12px;
   }
-  /* ===== プラグイン管理 (section.id === 'plugins') ===== */
   .plugin-toolbar {
     display: flex;
     gap: 8px;

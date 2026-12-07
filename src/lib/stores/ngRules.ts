@@ -1,12 +1,3 @@
-/**
- * NG (block) rules — local storage backed.
- *
- * Mirrors the `ng_rules` table from CLAUDE.md so the eventual SQLite
- * migration is mechanical. Filtering is done at draw-time / render-time
- * (the source data is never mutated) so toggling a rule applies
- * immediately without re-fetching.
- */
-
 import { createPersistedStore } from './persistedStore';
 
 export type NgTargetType =
@@ -23,7 +14,6 @@ export type NgMatchMode = 'exact' | 'partial' | 'regex';
 
 export type NgScope = 'ranking' | 'search' | 'comment';
 
-/** `tag` ルール専用: ロックタグ / ユーザータグ / 両方 のどれにマッチさせるか。 */
 export type NgTagKind = 'lock' | 'user' | 'both';
 
 export type NgRule = {
@@ -35,13 +25,8 @@ export type NgRule = {
   scopeSearch: boolean;
   scopeComment: boolean;
   enabled: boolean;
-  /** `targetType === 'tag'` のときのみ意味を持つ。未指定なら `both`。 */
   tagKind?: NgTagKind;
-  /** 大文字小文字を区別しない (ニコニコの NG 設定から取り込んだ word など)。
-   *  未指定なら区別する (従来どおり)。 */
   ignoreCase?: boolean;
-  /** 改行を取り除いてから照合する (ニコニコの NG 設定から取り込んだ word。
-   *  ニコニコは改行を除いた本文で判定する)。未指定なら従来どおり。 */
   ignoreNewlines?: boolean;
   note?: string;
   createdAt: number;
@@ -96,7 +81,6 @@ export function clearAllNgRules(): void {
   write([]);
 }
 
-/** Bulk import — used by CSV/JSON loaders. Skips invalid entries. */
 export function importNgRules(rules: Partial<NgRule>[]): number {
   const list = read();
   let added = 0;
@@ -124,30 +108,16 @@ export function importNgRules(rules: Partial<NgRule>[]): number {
   return added;
 }
 
-/* ------------------------------------------------------------------------ */
-/*  ニコニコ側の視聴者 NG 設定の取り込み (オプション機能)。                    */
-/* ------------------------------------------------------------------------ */
-
-/** `fetch_niconico_ng_settings` の 1 件 (`type` は `word` / `id` / `command`)。 */
 export type NiconicoNgItemLike = { type: string; source: string };
 
 export type NiconicoNgImportResult = {
-  /** 新しく足したルール数 */
   added: number;
-  /** 同じルールが既にあって足さなかった数 */
   duplicates: number;
-  /** ローカルに対応する種別が無くて取り込めなかった数 (`command` など) */
   unsupported: number;
 };
 
 export const NICONICO_NG_NOTE = 'ニコニコの NG 設定から取り込み';
 
-/**
- * ニコニコの NG 1 件をローカルのルールへ写す。判定は Web プレイヤーに合わせる:
- * `word` は改行を除いた本文の部分一致で大文字小文字を区別しない、`id` はコメントの
- * userId と一致。`command` (コマンドの全トークン一致) はローカルに対応する種別が
- * 無いので `null`。
- */
 export function niconicoNgToRule(
   item: NiconicoNgItemLike,
 ): Omit<NgRule, 'id' | 'createdAt' | 'hitCount'> | null {
@@ -176,12 +146,6 @@ export function niconicoNgToRule(
   }
 }
 
-/**
- * ニコニコの NG をローカルへ取り込む。足すだけで、ローカルのルールは消さない。
- * 照合のしかた (ターゲット・モード・パターン・大文字小文字・改行の扱い) まで同じ
- * ルールが既にある時だけ足さない (例えば大文字小文字を区別する同じパターンのルールが
- * あっても、区別しないルールは別に足す)。
- */
 export function importNiconicoNg(items: readonly NiconicoNgItemLike[]): NiconicoNgImportResult {
   const list = read();
   const keyOf = (
@@ -221,7 +185,6 @@ export function importNiconicoNg(items: readonly NiconicoNgItemLike[]): Niconico
   return result;
 }
 
-/** Compile a rule into a matcher function. Invalid regex returns `null`. */
 export function compileRule(rule: NgRule): ((value: string) => boolean) | null {
   if (!rule.enabled) return null;
   const match = compileMatcher(rule);
@@ -262,7 +225,6 @@ export function isValidRegex(src: string): boolean {
   }
 }
 
-/** Increment hit_count for one rule. Debounced lightly via batching. */
 const pendingHits = new Map<string, number>();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 export function recordHit(id: string) {
@@ -287,10 +249,6 @@ export function recordHit(id: string) {
   }, 1000);
 }
 
-/* ------------------------------------------------------------------------ */
-/*  Apply helpers — kept here so callers don't reinvent the matching logic. */
-/* ------------------------------------------------------------------------ */
-
 export type SearchHitLike = {
   contentId?: string;
   title?: string;
@@ -301,7 +259,6 @@ export type SearchHitLike = {
   genre?: string;
 };
 
-/** Returns true if the hit should be HIDDEN under the search scope. */
 export function isHitBlocked(
   rules: NgRule[],
   hit: SearchHitLike,
@@ -366,7 +323,6 @@ export function isCommentBlocked(
   return { blocked: false };
 }
 
-/** Pure filtering helper. Hit counters must be updated outside derived/render calculations. */
 export function filterSearchHits<T extends SearchHitLike>(rules: NgRule[], hits: T[]): T[] {
   return hits.filter((h) => !isHitBlocked(rules, h).blocked);
 }
@@ -374,10 +330,6 @@ export function filterSearchHits<T extends SearchHitLike>(rules: NgRule[], hits:
 export function filterComments<T extends CommentLike>(rules: NgRule[], comments: T[]): T[] {
   return comments.filter((c) => !isCommentBlocked(rules, c).blocked);
 }
-
-/* ------------------------------------------------------------------------ */
-/*  Ranking-specific apply helpers.                                         */
-/* ------------------------------------------------------------------------ */
 
 export type RankingItemLike = {
   id: string;
@@ -394,10 +346,6 @@ export type RankingTagInfo = {
   isLocked: boolean;
 };
 
-/**
- * ランキング項目を NG ルールでフィルタする際のマッチ判定。
- * `tags` が `undefined` の場合は「タグ未取得」として扱い、タグ系ルールはスキップする。
- */
 export function isRankingItemBlocked(
   rules: NgRule[],
   item: RankingItemLike,
@@ -416,7 +364,6 @@ export function isRankingItemBlocked(
         if (match(item.title)) return { blocked: true, ruleId: r.id };
         break;
       case 'uploader': {
-        // user/12345, channel/ch12345, 数字のみ なども許容。
         const ownerId = item.owner?.id;
         if (!ownerId) break;
         const ownerType = item.owner?.ownerType ?? 'user';

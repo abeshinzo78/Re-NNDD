@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 
-// goto / settings は ranking/scoring に直接関係しないのでスタブ。
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/stores/settings.svelte', () => ({
   getStr: vi.fn(() => 'dark'),
@@ -18,17 +17,14 @@ describe('scoreMatch', () => {
 
   it('exact match returns 1000 (highest)', () => {
     expect(scoreMatch('Hello', 'Hello')).toBe(1000);
-    expect(scoreMatch('foo', 'FOO')).toBe(1000); // case insensitive
+    expect(scoreMatch('foo', 'FOO')).toBe(1000);
   });
 
   it('prefix match scores higher than middle match', () => {
-    // 自然な英単語の prefix を haystack/needle に置くとスペルチェッカが
-    // 「短い prefix → typo」と誤検出するため、語彙的に中立な文字列を使う。
     expect(scoreMatch('foobar baz', 'foo')).toBeGreaterThan(scoreMatch('xyz foo', 'foo'));
   });
 
   it('word boundary boosts (after space/hyphen/_/etc.)', () => {
-    // どちらも substring match だが、後者は単語境界 (空白後) で hit する
     const after = scoreMatch('xyz foobar', 'foobar');
     const inside = scoreMatch('zfoobarz', 'foobar');
     expect(after).toBeGreaterThan(inside);
@@ -39,7 +35,6 @@ describe('scoreMatch', () => {
   });
 
   it('returns positive (1) for subsequence-only match', () => {
-    // a..c..e は abcde の subsequence
     expect(scoreMatch('abcdefg', 'ace')).toBeGreaterThan(0);
   });
 });
@@ -69,12 +64,10 @@ describe('rankCommands', () => {
   });
 
   it('builtin gets +50 boost over plugin with equal title score', () => {
-    // Built-in "ホームへ移動" vs plugin command の同じ語
     const plugins: (PluginCommand & { pluginId: string })[] = [
       { pluginId: 'p.x', id: 'p.x.home', title: 'ホームへ移動', handler: () => undefined },
     ];
     const result = rankCommands('ホーム', BUILTIN_COMMANDS, plugins);
-    // 最初の hit は組込みであるべき (同点なら +50 で組込み優先)
     expect(result[0].source).toBe('builtin');
   });
 
@@ -84,7 +77,6 @@ describe('rankCommands', () => {
   });
 
   it('keyword matches even when title does not', () => {
-    // 組込み app.nav.search の keywords に `search` が入っている
     const result = rankCommands('search', BUILTIN_COMMANDS, []);
     expect(result.some((r) => r.id === 'app.nav.search')).toBe(true);
   });

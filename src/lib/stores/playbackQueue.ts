@@ -1,15 +1,3 @@
-/**
- * Playback queue store — drives "オートプレイ" (autoplay) across the
- * `/video/[id]` and `/library/[id]` pages.
- *
- * When a queue is active, the video page navigates to the next item once
- * the current video ends (and the user hasn't enabled per-video loop).
- *
- * Persisted in localStorage so a full reload / new tab keeps the queue
- * intact — this matches how series / mylist pages spawn the queue and the
- * user expects "play all" to survive incidental refreshes.
- */
-
 import { createPersistedStore } from './persistedStore';
 
 const KEY = 'nndd:playback-queue';
@@ -22,21 +10,16 @@ export type PlaybackQueueItem = {
   videoId: string;
   title?: string;
   thumbnailUrl?: string;
-  /** どの route で再生するかの既定値。 'online' = /video/[id], 'local' = /library/[id]. */
   source: QueueSource;
   lengthSeconds?: number;
 };
 
 export type PlaybackQueue = {
   context: QueueContext;
-  /** Series ID / Mylist ID / Smart playlist ID / etc. UI 表示には使わない。 */
   contextId: string;
-  /** UI 表示用のラベル (例: シリーズタイトル / マイリスト名 / スマートプレイリスト名)。 */
   label: string;
   items: PlaybackQueueItem[];
-  /** Current index. -1 means "not yet started". */
   index: number;
-  /** 作成タイムスタンプ (ms)。 */
   createdAt: number;
 };
 
@@ -55,7 +38,6 @@ const {
 });
 export { getQueue, subscribeQueue };
 
-/** Replace the queue and return it. The first item is the "current" one. */
 export function setQueue(
   context: QueueContext,
   contextId: string,
@@ -85,7 +67,6 @@ export function clearQueue(): void {
   writeQueue(null);
 }
 
-/** Update the queue index so it points at `videoId`. No-op if not in queue. */
 export function setQueueIndexByVideoId(videoId: string): PlaybackQueue | null {
   const q = getQueue();
   if (!q) return null;
@@ -113,7 +94,6 @@ export function prevItem(q: PlaybackQueue | null = getQueue()): PlaybackQueueIte
   return q.items[q.index - 1] ?? null;
 }
 
-/** Advance the queue. Returns the new current item, or null if at the end. */
 export function advanceQueue(): PlaybackQueueItem | null {
   const q = getQueue();
   if (!q) return null;
@@ -132,16 +112,11 @@ export function rewindQueue(): PlaybackQueueItem | null {
   return q.items[q.index] ?? null;
 }
 
-/** Compute the route for an item respecting its source preference. */
 export function itemHref(item: PlaybackQueueItem, withQueueContext = true): string {
   const base = item.source === 'local' ? `/library/${item.videoId}` : `/video/${item.videoId}`;
   return withQueueContext ? `${base}?from=queue` : base;
 }
 
-/** Whether `videoId` is in the active queue and has a successor.
- *  Used to override `playback.always_loop` while a queue is advancing — the
- *  user's explicit 連続再生 action should take precedence over the global
- *  loop preference for queued items. */
 export function hasNextInQueue(videoId: string): boolean {
   const q = getQueue();
   if (!q) return false;

@@ -1,9 +1,3 @@
-//! プロセス内のプラグイン状態。DB が canonical だが、dispatcher が
-//! 1 リクエストあたり何度も SQL を叩かなくて済むよう、有効/無効と
-//! manifest を in-memory にキャッシュする。
-//!
-//! 真値は plugins テーブル。`reload_from_db` で同期する。
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -42,10 +36,6 @@ impl PluginRuntime {
             .insert(id.to_string(), PluginEntry { manifest, enabled });
     }
 
-    /// `id` が runtime cache に存在しないと silent no-op になり DB と乖離する
-    /// (Codex #11) ため、true/false を返して呼出側に判定させる。
-    /// 戻値 true = 反映済み、false = cache miss (DB に存在しても runtime に
-    /// 入っていない壊れた manifest 等)。
     pub fn set_enabled(&self, id: &str, enabled: bool) -> bool {
         if let Some(entry) = self.inner.write().get_mut(id) {
             entry.enabled = enabled;
@@ -59,10 +49,6 @@ impl PluginRuntime {
         self.inner.write().remove(id);
     }
 
-    /// DB 全件読み込みで in-memory を再構築する。起動時 + install/uninstall
-    /// 完了時に呼ぶ。manifest_json の parse は best-effort で、壊れた行は
-    /// 警告ログを出して **skip** する (1 つの壊れた行で全プラグインが
-    /// 失われないようにする)。
     pub fn reload_from_db(&self, conn: &Connection) -> Result<(), rusqlite::Error> {
         let rows = registry::list_all(conn).map_err(|e| match e {
             crate::error::LibraryError::Sqlite(e) => e,
@@ -96,10 +82,6 @@ impl PluginRuntime {
     }
 }
 
-/// 起動時に呼ぶ同期版ヘルパ。`lib.rs::setup` は sync クロージャから呼ばれる
-/// (tokio runtime を await できない) ため、`LibraryHandle::blocking_lock`
-/// 経由で DB 接続を取得する。失敗は warn のみで起動を止めない (プラグイン
-/// なしの通常動作にフォールバック)。
 pub fn bootstrap_blocking(runtime: &Arc<PluginRuntime>, library: &Arc<LibraryHandle>) {
     let conn = library.blocking_lock();
     if let Err(e) = runtime.reload_from_db(&conn) {

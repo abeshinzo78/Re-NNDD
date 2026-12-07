@@ -122,7 +122,7 @@ describe('playbackQueue', () => {
   });
 
   test('hasNextInQueue is true mid-queue and false at the tail / absent', () => {
-    expect(hasNextInQueue('sm1')).toBe(false); // no queue
+    expect(hasNextInQueue('sm1')).toBe(false);
     setQueue('series', 's', 'S', makeItems(3));
     expect(hasNextInQueue('sm1')).toBe(true);
     expect(hasNextInQueue('sm2')).toBe(true);

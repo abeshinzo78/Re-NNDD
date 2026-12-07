@@ -1,11 +1,4 @@
 <script lang="ts">
-  // コマンドパレット UI。`+layout.svelte` の末尾に <CommandPalette /> を 1 つ。
-  // グローバル Ctrl/⌘+K で開く。Esc/外側クリックで閉じる。
-  //
-  // 内部 state は commandPalette.svelte.ts に集約 (テストで isPaletteOpen()
-  // を assert したり、プラグインから「コマンドパレットを開く」を呼ぶ等の
-  // 拡張に備える)。
-
   import { onDestroy, onMount, tick } from 'svelte';
   import { pluginCommands } from '$lib/plugins/registry';
   import {
@@ -25,14 +18,11 @@
 
   let entries: CommandEntry[] = $derived(rankCommands(query, BUILTIN_COMMANDS, pluginCommands()));
 
-  // highlight の範囲を entries の長さに clamp する。空 query や絞り込みで
-  // entries が縮んだとき、ハイライト位置が末尾外に居る問題を防ぐ。
   $effect(() => {
     if (highlight >= entries.length) highlight = Math.max(0, entries.length - 1);
     if (highlight < 0) highlight = 0;
   });
 
-  // パレット open 時に入力にフォーカス + 検索クエリと選択位置をリセット。
   $effect(() => {
     if (isPaletteOpen()) {
       query = '';
@@ -42,7 +32,6 @@
   });
 
   function onKeydownGlobal(e: KeyboardEvent) {
-    // フォーム要素にフォーカス中でも Ctrl/Cmd+K は開ける (ユーザの期待を優先)。
     if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
       if (isPaletteOpen()) {
@@ -88,7 +77,6 @@
   }
 
   function onBackdropClick(e: MouseEvent) {
-    // パネル内クリックは閉じない。背景クリックで閉じる。
     if (!containerEl) return;
     if (containerEl.contains(e.target as Node)) return;
     closePalette();
@@ -102,13 +90,9 @@
   });
 </script>
 
-<!-- パレットの ArrowUp/Down/Enter/Esc は <svelte:window> でだけ受ける。
-     backdrop / panel にも onkeydown を貼ると、input から bubble してきた
-     keydown を 2 度処理して highlight が 2 段ジャンプする (Codex r3298977867)。 -->
 <svelte:window onkeydown={onKeydownPanel} />
 
 {#if isPaletteOpen()}
-  <!-- backdrop は role=presentation。実フォーカストラップは入力要素自体。 -->
   <div class="backdrop" role="presentation" onmousedown={onBackdropClick}>
     <div
       class="panel"

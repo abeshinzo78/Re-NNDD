@@ -1,9 +1,3 @@
-// コマンドパレットのオープン/クローズと組込みコマンドの管理。
-//
-// Ctrl/⌘+K で開き、組込みコマンド + プラグインコマンド (`ctx.commands.register`)
-// を fuzzy 検索で実行する。組込みコマンドはアプリ本体のナビゲーションや
-// テーマ切替など (キー = id で一意)。
-
 import { goto } from '$app/navigation';
 import { getStr, setSetting } from '$lib/stores/settings.svelte';
 import type { PluginCommand } from '$lib/plugins/types';
@@ -33,14 +27,6 @@ export function closePalette(): void {
 export function togglePalette(): void {
   open = !open;
 }
-
-// ---- 組込みコマンド (アプリ本体機能) ----
-//
-// プラグイン非導入時でも palette を使えるよう、組込みだけで実用範囲を満たす。
-// 内部 ID は `app.*` で名前空間化し、プラグインの `ctx.commands.register`
-// と衝突しないようにする (プラグインの id は plugin が自由に決めるが、
-// `app.*` を含むものは登録できないよう必要なら filter する; 現状は柔らか
-// めにする)。
 
 export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   {
@@ -109,28 +95,18 @@ export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   },
 ];
 
-/** 大文字小文字を無視した部分一致スコアリング。
- *  - 完全一致 (タイトル/id) は高スコア
- *  - 単語境界一致 (空白後一致) を加点
- *  - 文字順を維持した subsequence にも軽い加点
- *  - 0 を返したらフィルタ対象外。
- *
- * 厳密な fuzzy matcher (= fzf 並) は不要。30〜100 件レンジを「いいかんじ」
- * に並び替える程度で実用上十分。 */
 export function scoreMatch(haystack: string, needle: string): number {
-  if (needle.length === 0) return 1; // 空クエリ = 全件マッチ (順序維持)
+  if (needle.length === 0) return 1;
   const h = haystack.toLowerCase();
   const n = needle.toLowerCase();
   if (h === n) return 1000;
   const idx = h.indexOf(n);
   if (idx >= 0) {
-    // 先頭一致を一番強く、単語境界一致を中程度に評価。
     let s = 200 - idx;
     if (idx === 0) s += 200;
     if (idx > 0 && /\s|-|_|:|\.|\//.test(h[idx - 1])) s += 100;
     return Math.max(1, s);
   }
-  // subsequence (文字順を保った点線一致)
   let hi = 0;
   let ni = 0;
   while (hi < h.length && ni < n.length) {
@@ -141,8 +117,6 @@ export function scoreMatch(haystack: string, needle: string): number {
   return 0;
 }
 
-/** 検索結果を「組込み優先 → プラグイン後」で並べたフラットなリストにする。
- *  プラグイン側の項目には `pluginId` が attach されている。 */
 export type CommandEntry =
   | (BuiltinCommand & { source: 'builtin' })
   | (PluginCommand & { source: 'plugin'; pluginId: string });

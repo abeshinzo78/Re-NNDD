@@ -1,22 +1,3 @@
-//! ISO BMFF / MP4 box の最小限の読み書き。
-//!
-//! `mp4` クレートは fMP4（moof/mdat を扱う）に向かないので、必要な部分だけ
-//! 自前で持つ。CMAF の mux に必要な操作:
-//!
-//! - top-level の box 列挙（ftyp / moov / moof / mdat / sidx / styp）
-//! - container box の中身を再帰的に列挙
-//! - 任意の box payload を `[size: u32 BE][type: 4ASCII][payload]` で書き出す
-//! - tkhd / trex / tfhd の `track_ID` 書き換え
-//! - mvhd の `next_track_ID` 書き換え
-//!
-//! Box format (RFC: ISO/IEC 14496-12):
-//! ```text
-//! [size: 4 BE][type: 4 ASCII]
-//!   if size == 1: [largesize: 8 BE]   ← 64bit size
-//!   if size == 0: extends to EOF      ← 我々は使わない (CMAF mdat は size 必須)
-//! [payload: size - 8 (or - 16 if largesize)]
-//! ```
-
 use crate::error::ApiError;
 
 #[derive(Debug, Clone, Copy)]
@@ -31,8 +12,6 @@ impl<'a> BoxRef<'a> {
     }
 }
 
-/// 任意の `bytes` を頭から舐めて、top-level box を列挙する。
-/// CMAF では size==0 (EOF まで) の box は出てこない前提。
 pub fn iter_boxes(bytes: &[u8]) -> Result<Vec<BoxRef<'_>>, ApiError> {
     let mut out = Vec::new();
     let mut offset = 0;
@@ -56,15 +35,10 @@ pub fn iter_boxes(bytes: &[u8]) -> Result<Vec<BoxRef<'_>>, ApiError> {
     Ok(out)
 }
 
-/// container box の payload を再帰的に列挙したい時用。
-/// 中身は "0 個以上の box の連結" 構造なので [`iter_boxes`] と同じパース。
 pub fn iter_children(payload: &[u8]) -> Result<Vec<BoxRef<'_>>, ApiError> {
     iter_boxes(payload)
 }
 
-/// Box header をパースして `(header_len, total_len, type)` を返す。
-/// header_len は payload までのバイト数 (8 または 16)。
-/// total_len は size フィールドの値（ヘッダ込みのバイト総数）。
 pub fn read_box_header(bytes: &[u8]) -> Result<(usize, usize, [u8; 4]), ApiError> {
     if bytes.len() < 8 {
         return Err(ApiError::ResponseShape("mp4 box header < 8 bytes".into()));
@@ -99,7 +73,6 @@ pub fn read_box_header(bytes: &[u8]) -> Result<(usize, usize, [u8; 4]), ApiError
     }
 }
 
-/// 1 つの box を `out` に書き出す。常に 32bit size を使う (payload < 4GiB の前提)。
 pub fn write_box(out: &mut Vec<u8>, box_type: &[u8; 4], payload: &[u8]) {
     let total = (payload.len() + 8) as u32;
     out.extend_from_slice(&total.to_be_bytes());
@@ -107,8 +80,6 @@ pub fn write_box(out: &mut Vec<u8>, box_type: &[u8; 4], payload: &[u8]) {
     out.extend_from_slice(payload);
 }
 
-/// container box 用: 子 box 群を `(type, payload)` 列で受け取り、
-/// それらを連結した payload を返す。
 pub fn write_container_payload(children: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let total: usize = children.iter().map(|(_, p)| p.len() + 8).sum();
     let mut out = Vec::with_capacity(total);
@@ -118,7 +89,6 @@ pub fn write_container_payload(children: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     out
 }
 
-/// container box 内から指定 type の最初の子を取り出す。
 pub fn find_child<'a>(payload: &'a [u8], box_type: &[u8; 4]) -> Option<BoxRef<'a>> {
     iter_children(payload)
         .ok()?
@@ -126,7 +96,6 @@ pub fn find_child<'a>(payload: &'a [u8], box_type: &[u8; 4]) -> Option<BoxRef<'a
         .find(|b| &b.box_type == box_type)
 }
 
-/// container box 内の指定 type の子を全部返す。
 pub fn find_children<'a>(payload: &'a [u8], box_type: &[u8; 4]) -> Vec<BoxRef<'a>> {
     iter_children(payload)
         .unwrap_or_default()
@@ -201,7 +170,6 @@ mod tests {
 
     #[test]
     fn handles_largesize_box() {
-        // size=1 + type + 8byte largesize + payload
         let payload = b"abcd";
         let total = 16u64 + payload.len() as u64;
         let mut bytes = Vec::new();
@@ -218,7 +186,6 @@ mod tests {
 
     #[test]
     fn detects_box_extending_past_eof() {
-        // declared total = 100, but only 16 bytes provided
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&100u32.to_be_bytes());
         bytes.extend_from_slice(b"mdat");

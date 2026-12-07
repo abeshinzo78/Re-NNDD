@@ -1,8 +1,3 @@
-//! コメントスナップショット運用: 一覧・コメント取得・削除・ノート編集・再取得。
-//!
-//! [`super::videos::ingest_downloaded`] が DL 時に作る初期スナップショットに加え、
-//! ユーザが複数スナップショットを明示的に管理できるようにする。
-
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +17,6 @@ pub struct CommentSnapshotRow {
     pub note: Option<String>,
 }
 
-/// 指定動画の全スナップショットを `taken_at DESC, id DESC` で取得。
 pub fn list_snapshots(
     conn: &Connection,
     video_id: &str,
@@ -47,7 +41,6 @@ pub fn list_snapshots(
     Ok(rows)
 }
 
-/// 単一スナップショットのメタデータを取得。
 pub fn get_snapshot(
     conn: &Connection,
     snapshot_id: i64,
@@ -71,7 +64,6 @@ pub fn get_snapshot(
     .map_err(Into::into)
 }
 
-/// スナップショットに含まれるコメントを `vpos_ms ASC` で取得。
 pub fn get_snapshot_comments(
     conn: &Connection,
     snapshot_id: i64,
@@ -96,7 +88,6 @@ pub fn get_snapshot_comments(
     Ok(rows)
 }
 
-/// スナップショットを削除する。CASCADE で関連コメントも自動削除。
 pub fn delete_snapshot(conn: &Connection, snapshot_id: i64) -> Result<bool, LibraryError> {
     let deleted = conn.execute(
         "DELETE FROM comment_snapshots WHERE id = ?1",
@@ -105,7 +96,6 @@ pub fn delete_snapshot(conn: &Connection, snapshot_id: i64) -> Result<bool, Libr
     Ok(deleted > 0)
 }
 
-/// スナップショットの note を更新する。None でクリア。
 pub fn update_snapshot_note(
     conn: &Connection,
     snapshot_id: i64,
@@ -118,9 +108,6 @@ pub fn update_snapshot_note(
     Ok(updated > 0)
 }
 
-/// 新規スナップショットを作成し、コメントを書き込む。
-/// 既存スナップショットが無ければ `is_initial=1`、あれば `is_initial=0`。
-/// `video_id` が videos テーブルに存在しない場合、外部キー制約でエラーになる。
 pub fn take_snapshot(
     conn: &mut Connection,
     video_id: &str,
@@ -258,13 +245,10 @@ mod tests {
     #[test]
     fn list_snapshots_returns_in_order() {
         let (mut conn, video) = setup();
-        // setup already created 1 snapshot via ingest_downloaded
-        // add another via take_snapshot
         let _s2 = take_snapshot(&mut conn, &video.id, &sample_comments(), Some("再取得")).unwrap();
 
         let snapshots = list_snapshots(&conn, "sm9").unwrap();
         assert_eq!(snapshots.len(), 2);
-        // taken_at DESC なので新しい方 (is_initial=false) が先頭
         assert!(!snapshots[0].is_initial);
         assert_eq!(snapshots[0].note.as_deref(), Some("再取得"));
         assert!(snapshots[1].is_initial);
@@ -274,7 +258,6 @@ mod tests {
     fn list_snapshots_does_not_mix_video_ids() {
         let (mut conn, _video) = setup();
 
-        // sm10 を作ってスナップショットを追加
         conn.execute(
             "INSERT INTO videos (id, title, duration_sec, status, video_path) \
              VALUES ('sm10', '別動画', 60, 'active', 'videos/sm10/video.mp4')",
@@ -284,7 +267,6 @@ mod tests {
         take_snapshot(&mut conn, "sm10", &[], None).unwrap();
 
         let snapshots = list_snapshots(&conn, "sm9").unwrap();
-        // sm9 の snapshot だけが返る
         assert_eq!(snapshots.len(), 1);
     }
 
@@ -343,7 +325,6 @@ mod tests {
         let comments = get_snapshot_comments(&conn, s2).unwrap();
         assert!(comments.is_empty());
 
-        // video はまだ残っている
         let snapshots = list_snapshots(&conn, "sm9").unwrap();
         assert_eq!(snapshots.len(), 1);
     }
@@ -389,7 +370,6 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         run_migrations(&mut conn).unwrap();
 
-        // video が存在しないと外部キー制約で失敗するため、video を先に作る
         conn.execute(
             "INSERT INTO videos (id, title, duration_sec, status, video_path) \
              VALUES ('new_vid', 'New', 10, 'active', 'videos/new_vid/video.mp4')",
@@ -407,7 +387,6 @@ mod tests {
     #[test]
     fn take_snapshot_second_is_not_initial() {
         let (mut conn, video) = setup();
-        // 最初は ingest_downloaded で is_initial=true
         let s2 = take_snapshot(&mut conn, &video.id, &sample_comments(), None).unwrap();
         let snap = get_snapshot(&conn, s2).unwrap().unwrap();
         assert!(!snap.is_initial);

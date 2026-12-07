@@ -81,10 +81,6 @@ export type SearchResponse = {
   data: SearchHit[];
 };
 
-/** 検索に使うバックエンド API。
- * - `snapshot`: 公開スナップショット検索 API v2 (認証不要・日次更新)。
- * - `nvapi`: niconico Web クライアントと同じ内部検索 API。ログイン中は
- *   保存済みセッション Cookie で認証付き検索になる。 */
 export type SearchEngine = 'snapshot' | 'nvapi';
 
 export async function getAppVersion(): Promise<string> {
@@ -150,7 +146,6 @@ export type LoginResult =
   | { kind: 'success' }
   | { kind: 'mfa'; mfaSession?: string }
   | { kind: 'invalid_credentials' }
-  /** niconico 側のログイン方式が変わり、この経路ではログインできない。 */
   | { kind: 'unsupported'; message: string };
 
 export async function loginPassword(email: string, password: string): Promise<LoginResult> {
@@ -171,13 +166,10 @@ export type AccountInfo = {
   iconUrl?: string;
 };
 
-/** 保存中のセッションの状態 (`nvapi /v1/users/me` で確かめた結果)。 */
 export type AccountState =
   | { state: 'logged_out' }
   | { state: 'valid'; account: AccountInfo }
-  /** Cookie はあるが niconico に拒否された (期限切れ・ログアウト済み)。 */
   | { state: 'expired' }
-  /** 通信エラーなどで判定できなかった。 */
   | { state: 'unknown'; message: string };
 
 export async function getAccountState(): Promise<AccountState> {
@@ -189,19 +181,10 @@ export type LoginWindowResult =
   | { kind: 'canceled' }
   | { kind: 'timed_out' };
 
-/**
- * niconico のログインページを別ウィンドウで開き、ログインが済むまで待つ。
- * 2026 年のログイン方式変更 (Turnstile 付き SPA) 以降はこれが正規のログイン手段。
- * 二段階認証や外部アカウントでのログインもそのウィンドウで行える。
- */
 export async function openLoginWindow(): Promise<LoginWindowResult> {
   return invoke<LoginWindowResult>('open_login_window');
 }
 
-/**
- * 再生開始を niconico に記録する (ログイン中は視聴履歴、ゲストでも再生数)。
- * v4 の視聴データ取得は副作用が無いので、記録したい時だけ明示的に呼ぶ。
- */
 export async function recordWatchView(
   videoId: string,
   actionTrackId: string,
@@ -210,10 +193,6 @@ export async function recordWatchView(
   await invoke('record_watch_view', { videoId, actionTrackId, isGuest: isGuest ?? null });
 }
 
-/**
- * 再生位置をニコニコの視聴履歴へ保存する (オプション機能)。
- * ログイン中かつ `okReason === 'PURELY'` の時だけ呼ぶ (Web プレイヤーと同じ)。
- */
 export async function saveNiconicoPlaybackPosition(
   videoId: string,
   seconds: number,
@@ -221,23 +200,16 @@ export async function saveNiconicoPlaybackPosition(
   await invoke('save_niconico_playback_position', { videoId, seconds });
 }
 
-/** シークバーのシーンサムネイル (ストーリーボード)。画像は 1 枚に `columns × rows` コマ。 */
 export type Storyboard = {
   thumbnailWidth: number;
   thumbnailHeight: number;
   columns: number;
   rows: number;
-  /** コマの間隔 (ミリ秒) */
   intervalMs: number;
-  /** 開始時刻の昇順。`url` は署名付きの絶対 URL (Cookie 不要) */
   images: { timestampMs: number; url: string }[];
   expireTime?: string;
 };
 
-/**
- * ストーリーボードを取る。ログインしていない・その動画で出せない時は `null`。
- * 鍵は `PlaybackPayload` のものを渡す (失効していれば Rust 側で取り直す)。
- */
 export async function fetchStoryboard(
   videoId: string,
   accessRightKey?: string,
@@ -250,7 +222,6 @@ export async function fetchStoryboard(
   });
 }
 
-/** ニコニコ側の視聴者 NG 設定の 1 件。`type` は `word` / `id` / `command`。 */
 export type NiconicoNgItem = {
   type: string;
   source: string;
@@ -262,12 +233,10 @@ export type NiconicoNgList = {
   items: NiconicoNgItem[];
 };
 
-/** ニコニコ側の視聴者 NG 設定を取る (取り込み用、ログイン必須)。 */
 export async function fetchNiconicoNgSettings(): Promise<NiconicoNgList> {
   return invoke<NiconicoNgList>('fetch_niconico_ng_settings');
 }
 
-/** 検索キーワードのサジェスト候補。空・長すぎる入力は空配列。 */
 export async function fetchSearchSuggestions(query: string): Promise<string[]> {
   return invoke<string[]>('fetch_search_suggestions', { query });
 }
@@ -284,7 +253,6 @@ export type ContentsTreeVideo = {
   requireSensitiveMasking: boolean;
 };
 
-/** コンテンツツリー (親作品・子作品)。子作品は新しい順に最大 15 件。 */
 export type ContentsTree = {
   parents: ContentsTreeVideo[];
   children: ContentsTreeVideo[];
@@ -299,18 +267,10 @@ export type VideoTagInfo = {
   isLocked: boolean;
 };
 
-/** 動画のタグ (ロック状態付き)。ランキング NG のタグ判定用。 */
 export async function fetchVideoTags(videoId: string): Promise<VideoTagInfo[]> {
   return invoke<VideoTagInfo[]>('fetch_video_tags', { videoId });
 }
 
-/**
- * Fetch a signed Domand HLS resource (playlist / init / media segment / AES
- * key) through the Rust side. The body comes back as a raw `ArrayBuffer`
- * (a `tauri::ipc::Response` on the Rust side) rather than a base64-in-JSON
- * envelope, so multi-MB segments are not inflated ~33% and re-encoded through
- * the IPC JSON layer on every fetch.
- */
 export async function fetchHlsResource(
   url: string,
   rangeStart?: number,
@@ -339,7 +299,6 @@ export type UserVideosResponse = {
   seriesTitle?: string;
   seriesDescription?: string;
   seriesThumbnailUrl?: string;
-  /** 投稿者 (チャンネル) の表示名が一覧から分かった時だけ入る。 */
   ownerName?: string;
 };
 
@@ -384,7 +343,6 @@ export type UserMylistSummary = {
   isPublic: boolean;
 };
 
-/** `{ items, totalCount }` 形式のページネーション付きレスポンス。 */
 export type Paged<T> = {
   items: T[];
   totalCount: number;
@@ -428,8 +386,6 @@ export async function fetchUserVideos(
   });
 }
 
-// =================== ダウンロードキュー ===================
-
 export type DownloadStatus = 'pending' | 'downloading' | 'done' | 'error' | 'paused';
 
 export type DownloadQueueItem = {
@@ -470,8 +426,6 @@ export async function startDownload(id: number): Promise<void> {
   await invoke('start_download', { id });
 }
 
-// =================== ライブラリ ===================
-
 export type LibraryVideoItem = {
   id: string;
   title: string;
@@ -503,8 +457,6 @@ export type LocalPlayerCommentDto = {
   score: number | null;
 };
 
-/** `LocalPlayerCommentDto` (Rust 由来、null 明示) を player 内部用の
- *  `PlayerComment` (`?:` 省略) に変換する。`null → undefined` の差を吸収するだけ。 */
 export function dtoToPlayerComment(c: LocalPlayerCommentDto): PlayerComment {
   return {
     id: c.id,
@@ -552,15 +504,11 @@ export async function listLibraryVideos(): Promise<LibraryVideoItem[]> {
   return invoke<LibraryVideoItem[]>('list_library_videos');
 }
 
-// =================== ライブラリ検索・整列・集計 ===================
-
 export type LibraryQueryParams = {
   q?: string;
   tags?: string[];
   tagsAny?: string[];
   uploaderId?: string;
-  /** `"user"` / `"channel"`。ID の名前空間が別なので、種別まで分かって
-   *  いる時は一緒に送ると同じ数値 ID の別投稿者が混ざらない。 */
   uploaderType?: string;
   minDuration?: number;
   maxDuration?: number;
@@ -568,7 +516,6 @@ export type LibraryQueryParams = {
   isShort?: boolean;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
-  /** `sortBy: 'random'` の並びをページ間で固定する種。 */
   randomSeed?: number;
   offset?: number;
   limit?: number;
@@ -675,8 +622,6 @@ export type UploaderInfo = {
   uploaderName: string | null;
   videoCount: number;
   totalDurationSec: number;
-  /** `"user"` / `"channel"`。オンライン検索で userId と channelId の
-   *  どちらで絞るかがこれで決まる。不明な取り込み済み動画は null。 */
   uploaderType: string | null;
 };
 
@@ -693,8 +638,6 @@ export async function prepareLocalPlayback(
     snapshotId: snapshotId ?? null,
   });
 }
-
-// =================== コメントスナップショット運用 ===================
 
 export type CommentSnapshotRow = {
   id: number;
@@ -732,27 +675,12 @@ export async function remuxLocalVideo(videoId: string): Promise<string> {
   return invoke<string>('remux_local_video', { videoId });
 }
 
-// =================== コメント焼き込みエクスポート ===================
-//
-// 実装は `src/lib/burnin/` へ移動した。WebView 上で `@xpadev-net/niconicomments`
-// が 1 フレームずつ描画し、PNG を Rust 経由で ffmpeg へ流し込んで元動画へ
-// オーバーレイする (niconicomments-convert と同じ方式)。座標・サイズの算出は
-// niconicomments 本体に完全委譲しており、旧来の独自 ASS 生成は廃止した。
 export { runBurnInExport, type BurnInExportOptions, type BurnInResult } from './burnin/browser';
 
-/**
- * app_data_dir 配下のファイルを ArrayBuffer で取得する。
- * <video> が asset:// を食わない WebKitGTK 向けに Blob URL を作るために使う。
- * (現在は内蔵 HTTP サーバ経由を使う方が seek が安定するため、video には推奨しない)
- */
 export async function readLocalFile(path: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>('read_local_file', { path });
 }
 
-/**
- * 内蔵 HTTP サーバ経由のローカル動画 URL。
- * `<video src=...>` に渡すと Range/206 配信されるので後方シークもクリーンに動く。
- */
 export async function localVideoUrl(videoId: string): Promise<string> {
   return invoke<string>('local_video_url', { videoId });
 }
@@ -760,17 +688,13 @@ export async function localAudioUrl(videoId: string): Promise<string> {
   return invoke<string>('local_audio_url', { videoId });
 }
 
-/** ライブラリから 1 動画分を完全削除（DB + ディスク両方）。 */
 export async function deleteLibraryVideo(videoId: string): Promise<void> {
   await invoke('delete_library_video', { videoId });
 }
 
-/** 既存 DL 物から不要 sidecar を削除。返り値は削除した総 byte 数。 */
 export async function cleanupStorage(): Promise<number> {
   return invoke<number>('cleanup_storage');
 }
-
-// =================== 設定 ===================
 
 export async function getSettings(): Promise<Record<string, string>> {
   return invoke<Record<string, string>>('get_settings');
@@ -783,8 +707,6 @@ export async function setSettingRaw(key: string, value: string): Promise<void> {
 export async function deleteSettingRaw(key: string): Promise<void> {
   await invoke('delete_setting', { key });
 }
-
-// =================== プレイリスト ===================
 
 export type Playlist = {
   id: number;
@@ -851,8 +773,6 @@ export async function removePlaylistItem(playlistId: number, videoId: string): P
   return invoke<boolean>('remove_playlist_item', { playlistId, videoId });
 }
 
-// =================== 再生履歴 ===================
-
 export type PlayHistoryItem = {
   id: number;
   videoId: string;
@@ -893,7 +813,6 @@ export async function deletePlayHistoryItem(id: number): Promise<boolean> {
   return invoke<boolean>('delete_play_history_item', { id });
 }
 
-/** yt-dlp / ffmpeg をどこから見つけたか。Rust 側 `BinarySource::as_str` と対。 */
 export type BinarySource = 'managed' | 'bundled' | 'sidecar' | 'system_path' | 'not_found';
 
 export type AppInfo = {
@@ -919,36 +838,25 @@ export async function getAppInfo(): Promise<AppInfo> {
   return invoke<AppInfo>('get_app_info');
 }
 
-// =================== yt-dlp アップデート追従 ===================
-
-/** 追従するリリースチャンネル。 */
 export type YtdlpChannel = 'stable' | 'nightly';
 
 export type YtdlpUpdateCheck = {
   channel: YtdlpChannel;
-  /** 今 yt-dlp として使われている実行ファイル。 */
   currentPath: string;
-  /** その版 (`--version` 実測)。取れなければ null。 */
   currentVersion: string | null;
   currentSource: BinarySource;
-  /** リモートの最新版。オフライン等で取れなければ null。 */
   latestVersion: string | null;
   releaseUrl: string | null;
   updateAvailable: boolean;
-  /** アプリが管理している版を入れているか。 */
   managedInstalled: boolean;
   managedPath: string | null;
-  /** 同梱 / PATH 版の方が新しいか (= 管理下の物を消した方が良い)。 */
   fallbackIsNewer: boolean;
   fallbackVersion: string | null;
   lastCheckedAt: number | null;
-  /** 取得経路 (`api` / `redirect`)。診断用。 */
   via: string | null;
-  /** 最新版を取れなかった理由。 */
   error: string | null;
 };
 
-/** インストールの進行フェーズ。Rust 側 `UpdateProgress.phase` と対。 */
 export type YtdlpUpdatePhase =
   | 'idle'
   | 'checking'
@@ -970,27 +878,22 @@ export type YtdlpInstallResult = {
   version: string;
   path: string;
   bytes: number;
-  /** リリース同梱の SHA2-256SUMS と照合できたか。 */
   sha256Verified: boolean;
   channel: YtdlpChannel;
 };
 
-/** 現在の yt-dlp とリモート最新版を調べる。`channel` 省略時は設定値を使う。 */
 export async function ytdlpCheckUpdate(channel?: YtdlpChannel): Promise<YtdlpUpdateCheck> {
   return invoke<YtdlpUpdateCheck>('ytdlp_check_update', { channel: channel ?? null });
 }
 
-/** 最新版を落として `<app_data_dir>/bin` に入れる。 */
 export async function ytdlpInstallUpdate(channel?: YtdlpChannel): Promise<YtdlpInstallResult> {
   return invoke<YtdlpInstallResult>('ytdlp_install_update', { channel: channel ?? null });
 }
 
-/** インストール中の進捗。ポーリングして読む。 */
 export async function ytdlpUpdateStatus(): Promise<YtdlpUpdateProgress> {
   return invoke<YtdlpUpdateProgress>('ytdlp_update_status');
 }
 
-/** 管理下の yt-dlp を消して同梱 / PATH 版に戻す。消す物が無ければ false。 */
 export async function ytdlpRemoveManaged(): Promise<boolean> {
   return invoke<boolean>('ytdlp_remove_managed');
 }

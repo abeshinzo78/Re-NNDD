@@ -26,7 +26,6 @@
 [![rustfmt](https://img.shields.io/badge/code%20style-rustfmt-000000?logo=rust&logoColor=white)](./rustfmt.toml)
 [![ESLint](https://img.shields.io/badge/lint-ESLint-4B32C3?logo=eslint&logoColor=white)](./eslint.config.js)
 [![Prettier](https://img.shields.io/badge/code%20style-Prettier-F7B93E?logo=prettier&logoColor=black)](./.prettierrc)
-[![typos](https://img.shields.io/badge/spellcheck-typos-0F8C40)](https://github.com/crate-ci/typos)
 [![cargo-deny](https://img.shields.io/badge/audit-cargo--deny-orange?logo=rust&logoColor=white)](./deny.toml)
 [![Dependabot](https://img.shields.io/badge/deps-Dependabot-025E8C?logo=dependabot&logoColor=white)](./.github/dependabot.yml)
 [![Tests: Vitest](https://img.shields.io/badge/tests-Vitest-6E9F18?logo=vitest&logoColor=white)](https://vitest.dev/)

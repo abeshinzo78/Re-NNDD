@@ -30,7 +30,6 @@
   type Tab = 'mylist' | 'smart';
   let tab = $state<Tab>('mylist');
 
-  // ============== マイリスト ==============
   let mylists = $state<Mylist[]>([]);
   let selectedId = $state<string | null>(null);
   let newName = $state('');
@@ -51,7 +50,6 @@
     refreshSmart();
     unsubMylist = subscribeMylists(refresh);
     unsubSmart = subscribeSmartPlaylists(refreshSmart);
-    // URL ?mylistId=... または ?tab=smart で初期選択を制御
     const params = page.url.searchParams;
     const mid = params.get('mylistId');
     if (mid && mylists.some((m) => m.id === mid)) {
@@ -59,8 +57,6 @@
     }
     const t = params.get('tab');
     if (t === 'smart') tab = 'smart';
-    // ?edit=<id> でスマートプレイリスト詳細ページの「編集」リンクから
-    // モーダルを直接開く動線。detail → list へ戻った時の二度手間を省く。
     const editId = params.get('edit');
     if (editId) {
       const target = getSmartPlaylist(editId);
@@ -130,7 +126,6 @@
     void goto(itemHref(items[idx]));
   }
 
-  // ============== スマートプレイリスト ==============
   let smartPlaylists = $state<SmartPlaylist[]>([]);
   function refreshSmart() {
     smartPlaylists = listSmartPlaylists();
@@ -144,18 +139,11 @@
   let editorTagsAnd = $state('');
   let editorTagsOr = $state('');
   let editorUploaderId = $state('');
-  // ユーザ ID とチャンネル ID は別名前空間 (数値が衝突しうる)。ライブラリから
-  // 保存したチャンネル条件を編集で開いても取り違えないよう、種別も持ち回る。
   let editorUploaderType = $state<'user' | 'channel'>('user');
   let editorMinDuration = $state<number | null>(null);
   let editorMaxDuration = $state<number | null>(null);
-  // 既定 sort: オンライン (snapshot search) で唯一の "目利き" 系である再生数降順。
-  // 旧実装の `downloaded_at` 等はローカル専用フィールドだったため廃止。
   let editorSortBy = $state('posted_at');
   let editorSortOrder = $state<'asc' | 'desc'>('desc');
-  // 新規作成時の既定値は null (= 制限なし)。ラベルにも「空欄=制限なし」と
-  // 出している (codex review)。100 を強制すると、既に作った無制限プレイリスト
-  // を編集モーダルで開いて保存しただけで 100 件に絞られてしまうため。
   let editorLimit = $state<number | null>(null);
 
   function openEditor(target: SmartPlaylist | null) {
@@ -170,9 +158,6 @@
     editorUploaderType = f.uploaderType === 'channel' ? 'channel' : 'user';
     editorMinDuration = f.minDuration ?? null;
     editorMaxDuration = f.maxDuration ?? null;
-    // 旧仕様 (downloaded_at / play_count 等) が保存されていた場合は
-    // online 互換が無いので既定値に巻き戻す。保存し直すと normalizeFilter
-    // 経由で localStorage 側も自動的にクリーンアップされる。
     editorSortBy = isOnlineSortBy(f.sortBy) ? f.sortBy : 'posted_at';
     editorSortOrder = f.sortOrder ?? 'desc';
     editorLimit = f.limit ?? null;
@@ -182,9 +167,6 @@
   function closeEditor() {
     editorOpen = false;
     editorTargetId = null;
-    // detail ページからの ?edit=<id> は one-shot フラグなので consume したら
-    // URL から落としておく。残しておくとリロード/ブックマーク/back で
-    // モーダルが勝手に再オープンする (bug_004)。
     if (page.url.searchParams.has('edit')) {
       const url = new URL(page.url);
       url.searchParams.delete('edit');
@@ -401,7 +383,6 @@
       </div>
     </div>
   {:else}
-    <!-- スマートプレイリスト -->
     <p class="muted">
       フィルタ条件を保存しておくと、開いた時点のライブラリから動的にプレイリストを生成します。
     </p>
@@ -813,7 +794,6 @@
     border-color: var(--theme-danger-border);
   }
 
-  /* ---------------- スマートプレイリスト ---------------- */
   .smart-toolbar {
     margin: 12px 0;
   }
@@ -912,7 +892,6 @@
     background: var(--theme-border-strong);
   }
 
-  /* ---------------- モーダル ---------------- */
   .modal-backdrop {
     position: fixed;
     inset: 0;

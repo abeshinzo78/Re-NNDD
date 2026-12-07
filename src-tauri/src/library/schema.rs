@@ -1,8 +1,3 @@
-//! Versioned migrations for the library SQLite database.
-//!
-//! Migrations are append-only; never edit a shipped migration. To change
-//! schema, add `m{NNN}_*.sql` and a matching entry to [`MIGRATIONS`].
-
 use rusqlite::{params, Connection};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,7 +9,6 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-/// All migrations in order. Append-only.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -43,7 +37,6 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// Apply pending migrations. Idempotent — safe to call on every startup.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), LibraryError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;

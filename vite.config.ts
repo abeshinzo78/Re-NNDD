@@ -3,10 +3,11 @@ import { defineConfig } from 'vitest/config';
 
 const host = process.env.TAURI_DEV_HOST;
 
-// https://vite.dev/config/
+const nodeMajor = Number(process.versions.node.split('.')[0]);
+const testExecArgv = nodeMajor >= 25 ? ['--no-experimental-webstorage'] : [];
+
 export default defineConfig(async () => ({
   plugins: [sveltekit()],
-  // Tauri expects a fixed port and to fail on unavailability
   clearScreen: false,
   server: {
     port: 1420,
@@ -20,8 +21,7 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // Ignore Rust source changes; tauri-cli handles them
-      ignored: ['**/src-tauri/**'],
+      ignored: ['**/src-tauri/**', '**/target/**'],
     },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
@@ -29,5 +29,6 @@ export default defineConfig(async () => ({
     environment: 'jsdom',
     include: ['src/**/*.{test,spec}.{ts,js}', 'tests/svelte/**/*.{test,spec}.{ts,js}'],
     passWithNoTests: true,
+    execArgv: testExecArgv,
   },
 }));

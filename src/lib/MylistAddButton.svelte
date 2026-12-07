@@ -49,7 +49,6 @@
   }
 
   $effect(() => {
-    // refresh when the video id changes
     void video.videoId;
     refresh();
   });

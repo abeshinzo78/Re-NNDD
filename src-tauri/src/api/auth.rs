@@ -1,15 +1,3 @@
-//! Niconico session/cookie storage and password login.
-//!
-//! Two ways to seed [`SessionStore`]:
-//! - `login_with_password` — POST to `account.nicovideo.jp` and lift
-//!   `user_session` out of `Set-Cookie`.
-//! - `set` — accept a pasted `user_session` value (2FA / SSO fallback).
-//!
-//! The cookie is persisted to the `settings` SQLite table under the key
-//! `auth.user_session` so that it survives app restarts. The in-memory
-//! copy is the authoritative live state; the on-disk copy is a mirror
-//! that is kept in sync by `set` / `clear`.
-
 use parking_lot::RwLock;
 use reqwest::header::SET_COOKIE;
 use reqwest::redirect::Policy;
@@ -19,9 +7,6 @@ use crate::library::settings;
 
 const SETTINGS_KEY: &str = "auth.user_session";
 
-/// `value` を trim して、空なら `None`, それ以外は `Some(trimmed)` を `slot` に
-/// 書き込む。Cookie 系のフィールドが空白/空文字渡しでクリアされる挙動を一箇所
-/// にまとめるためのヘルパ。
 fn write_trimmed(slot: &RwLock<Option<String>>, value: String) {
     let trimmed = value.trim().to_owned();
     *slot.write() = if trimmed.is_empty() {
@@ -38,10 +23,6 @@ const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
 #[derive(Default)]
 pub struct SessionStore {
     user_session: RwLock<Option<String>>,
-    /// Domand binding cookie (`domand_bid`). niconico's CloudFront / Lambda
-    /// rejects HLS playlist + segment requests with HTTP 403 unless this
-    /// cookie matches the value that was issued alongside the signed URL.
-    /// Set automatically on every successful `access-rights/hls` call.
     domand_bid: RwLock<Option<String>>,
 }
 
@@ -53,12 +34,8 @@ impl SessionStore {
         }
     }
 
-    /// Load the persisted `user_session` from the settings table into memory.
-    /// Call once during app startup, before the store is handed to commands.
     pub fn load_from_db(&self, conn: &rusqlite::Connection) {
         if let Ok(Some(value)) = settings::get(conn, SETTINGS_KEY) {
-            // 旧版は貼り付けを無加工で保存していたので `user_session=…` の形で
-            // 入っていることがある。読み込み時にも値だけへ正規化する。
             if let Some(normalized) = extract_user_session(&value) {
                 *self.user_session.write() = Some(normalized);
                 tracing::info!("restored user_session from persistent storage");
@@ -86,12 +63,6 @@ impl SessionStore {
         self.persist_to_db(conn);
     }
 
-    /// `user_session` を設定する。値だけでなく `user_session=…` や Cookie ヘッダー
-    /// 丸ごとの貼り付けも受け付け、値の部分だけを保存する ([`extract_user_session`])。
-    ///
-    /// `domand_bid` は発行時のセッション (ゲスト / ログイン) に紐付いていて、
-    /// ゲストで得た bid ではログイン中に発行された HLS の鍵が 403 になる (実測)。
-    /// セッションが変わったら捨てて、次の watch / access-rights で取り直させる。
     pub fn set(&self, value: String) {
         let normalized = extract_user_session(&value).unwrap_or_default();
         let changed = self.user_session.read().as_deref() != Some(normalized.as_str());
@@ -114,8 +85,6 @@ impl SessionStore {
         self.user_session.read().is_some()
     }
 
-    /// `user_session` だけの `Cookie:` 値。`domand_bid` を混ぜたくない
-    /// nvapi 呼び出し (watch v4 など、応答で bid を発行し直させたいもの) 用。
     pub fn session_cookie(&self) -> Option<String> {
         self.get().map(|s| format!("user_session={s}"))
     }
@@ -128,8 +97,6 @@ impl SessionStore {
         self.domand_bid.read().clone()
     }
 
-    /// Build a `Cookie:` header value for niconico requests, or `None`
-    /// when no auth state is configured (anonymous mode).
     pub fn cookie_header(&self) -> Option<String> {
         let mut parts = Vec::with_capacity(2);
         if let Some(s) = self.get() {
@@ -146,14 +113,6 @@ impl SessionStore {
     }
 }
 
-/// 貼り付けられた文字列から `user_session` の値を取り出す。
-///
-/// 受け付ける形:
-/// - 値そのもの (`user_session_123_abc…`)
-/// - `user_session=…` (前後に別の Cookie や `Cookie:` が付いていてもよい)
-///
-/// 区切り文字 (`;` `=` 空白) を含まない文字列は値そのものとみなす。旧版は
-/// 入力をそのまま保存していたので、その挙動との互換を保つため。
 pub fn extract_user_session(input: &str) -> Option<String> {
     let trimmed = input.trim();
     let without_prefix = trimmed
@@ -178,34 +137,18 @@ pub fn extract_user_session(input: &str) -> Option<String> {
     Some(without_prefix.to_string())
 }
 
-/// Outcome of a password-based login attempt. The success branch carries
-/// the freshly-extracted `user_session` token; the caller is responsible
-/// for handing it to [`SessionStore::set`].
 #[derive(Debug, Clone)]
 pub enum LoginOutcome {
-    Success {
-        user_session: String,
-    },
-    Mfa {
-        mfa_session: Option<String>,
-    },
+    Success { user_session: String },
+    Mfa { mfa_session: Option<String> },
     InvalidCredentials,
-    /// ログイン API 自体が無くなっている (niconico は 2026 年に Turnstile 付きの
-    /// SPA ログインへ移行し、`account.nicovideo.jp/api/v1/login` は 404 を返す)。
-    /// パスワードの誤りと区別して、ブラウザでのログインへ案内するために使う。
-    Unsupported {
-        status: u16,
-    },
+    Unsupported { status: u16 },
 }
 
-/// 旧ログイン API が消えていることを示すステータスか。
 fn login_endpoint_gone(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 404 | 405 | 410)
 }
 
-/// POST email + password to niconico's account endpoint and inspect the
-/// resulting cookies. Redirects are *not* followed so that the original
-/// `Set-Cookie` headers are visible.
 pub async fn login_with_password(email: &str, password: &str) -> Result<LoginOutcome, ApiError> {
     if email.is_empty() || password.is_empty() {
         return Err(ApiError::InvalidQuery(
@@ -236,7 +179,6 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<LoginOut
         };
         if let Some(rest) = raw.strip_prefix("user_session=") {
             let value = rest.split(';').next().unwrap_or("");
-            // niconico clears the cookie on failure with `user_session=deleted`.
             if !value.is_empty() && value != "deleted" {
                 user_session = Some(value.to_string());
             }
@@ -256,13 +198,9 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<LoginOut
     if mfa_session.is_some() {
         return Ok(LoginOutcome::Mfa { mfa_session });
     }
-    // niconico typically sets a `user_session=deleted` Set-Cookie on
-    // wrong credentials. The `Location` redirect target also signals
-    // failure — but the cookie absence is a sufficient indicator here.
     Ok(LoginOutcome::InvalidCredentials)
 }
 
-/// Complete MFA login with one-time password and mfa_session cookie.
 pub async fn login_mfa(
     mfa_session: &str,
     one_time_password: &str,

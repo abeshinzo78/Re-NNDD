@@ -1,74 +1,40 @@
-//! Library query engine: search, sort, filter, and aggregate over local videos.
-//!
-//! All read-only. Write operations stay in [`super::videos`].
-
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::error::LibraryError;
 
-// ---------------------------------------------------------------------------
-// Query parameters (front-end → Rust)
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryQuery {
-    /// Free-text search. Matches against video title (LIKE), tag names, and
-    /// FTS5-indexed comments (trigram). Empty / None → no text filter.
     pub q: Option<String>,
 
-    /// Tag filter: only include videos that have *all* of these tags.
     pub tags: Option<Vec<String>>,
 
-    /// Tag filter (OR): include videos that have *any* of these tags.
-    /// If both `tags` and `tags_any` are specified, the `tags` (AND)
-    /// filter is applied first, then `tags_any` is applied on top.
     pub tags_any: Option<Vec<String>>,
 
-    /// Uploader id filter.
     pub uploader_id: Option<String>,
 
-    /// Uploader kind filter (`"user"` / `"channel"`)。
-    ///
-    /// ユーザ ID とチャンネル ID は別名前空間なので数値が衝突しうる。
-    /// `uploader_id` と併せて指定すると、同じ ID の別種別を混ぜずに絞れる。
-    /// 空文字は「種別不明 (`uploader_type IS NULL`) のグループ」を意味する。
     pub uploader_type: Option<String>,
 
-    /// Minimum duration in seconds (inclusive).
     pub min_duration: Option<i64>,
 
-    /// Maximum duration in seconds (inclusive).
     pub max_duration: Option<i64>,
 
-    /// Resolution filter (exact match, e.g. "1280x720").
     pub resolution: Option<String>,
 
-    /// ショート（縦長）動画に限定するフィルタ。None = 絞り込みなし。
     pub is_short: Option<bool>,
 
-    /// Sort column. Defaults to `"downloaded_at"`.
     pub sort_by: Option<String>,
 
-    /// `sort_by = "random"` のときの並びを固定する種。
-    ///
-    /// 素の `ORDER BY RANDOM()` はリクエストごとに並びが変わるので、ページを
-    /// めくると同じ動画が再登場したり抜け落ちたりする。種が与えられた場合は
-    /// rowid から決まる決定的な擬似ランダム順にして、ページ間で一貫させる。
     pub random_seed: Option<i64>,
 
-    /// `"asc"` or `"desc"`. Defaults to `"desc"`.
     pub sort_order: Option<String>,
 
-    /// Pagination offset. Defaults to 0.
     pub offset: Option<u32>,
 
-    /// Page size. Defaults to 100. Capped at 500.
     pub limit: Option<u32>,
 }
 
-/// Allowed sort columns — whitelist to prevent SQL injection.
 const ALLOWED_SORT: &[&str] = &[
     "title",
     "downloaded_at",
@@ -103,26 +69,10 @@ fn sort_order(order: &str) -> Result<&'static str, LibraryError> {
     }
 }
 
-/// ユーザ入力を FTS5 の **文字列リテラル** に包む。
-///
-/// `comments_fts MATCH ?` に生の入力を渡すと FTS5 のクエリ構文として解釈され、
-/// `foo-bar` は `no such column: bar`、`AND` / `(` / 未対の `"` は syntax error
-/// になる。UI は「コメント本文をそのまま検索する」体なので、常に 1 つの
-/// フレーズとして扱う (trigram tokenizer なので部分一致になる)。
-///
-/// FTS5 の文字列リテラルは二重引用符で囲み、内側の `"` は `""` で表す。
 fn fts_phrase(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
-/// ランダム順の種を、実際に SQL へ渡す乗数へ変換する。
-///
-/// 法が素数なので `1..=法-1` の乗数なら `(rowid * 乗数) % 法` は単射になり、
-/// 「ページをまたいで同じ動画が出る / 消える」が起きない。ただし乗数が小さい
-/// と小さい rowid では剰余が一度も巻き戻らず rowid 昇順のままになるので、
-/// Lehmer (MINSTD) で 2 段撹拌したうえで上位半分に寄せて、行数の少ない
-/// ライブラリでも順序がばらけるようにする。1 段だと小さい種同士 (1, 7, 42…)
-/// が似た乗数に落ちて同じ並びになってしまうため 2 段回す。
 fn normalize_random_seed(seed: i64) -> i64 {
     let m = RANDOM_ORDER_MODULUS;
     let first = (seed.rem_euclid(m) + 1) * MINSTD_MULTIPLIER % m;
@@ -136,15 +86,9 @@ fn normalize_random_seed(seed: i64) -> i64 {
     a
 }
 
-/// 2^31-1 (メルセンヌ素数)。rowid × 乗数が i64 に収まる範囲でもある。
 const RANDOM_ORDER_MODULUS: i64 = 2_147_483_647;
 
-/// MINSTD (Lehmer) の乗数。種の撹拌にだけ使う。
 const MINSTD_MULTIPLIER: i64 = 48_271;
-
-// ---------------------------------------------------------------------------
-// Result types (Rust → front-end)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,7 +111,6 @@ pub struct LibraryVideoRow {
     pub downloaded_at: Option<i64>,
     pub play_count: i64,
     pub last_played_at: Option<i64>,
-    /// Tags attached to this video (all sources).
     pub tags: Vec<String>,
     #[serde(default)]
     pub local_thumbnail_path: Option<String>,
@@ -191,9 +134,7 @@ pub struct LibraryStats {
     pub total_comments: i64,
     pub unique_uploaders: i64,
     pub unique_tags: i64,
-    /// Top-N tags ordered by frequency. Limited to 50.
     pub top_tags: Vec<TagCount>,
-    /// Resolution distribution: "1280x720" → count.
     pub resolution_distribution: Vec<ResolutionCount>,
 }
 
@@ -211,12 +152,6 @@ pub struct ResolutionCount {
     pub count: i64,
 }
 
-// ---------------------------------------------------------------------------
-// Query execution
-// ---------------------------------------------------------------------------
-
-/// Execute a library query. Returns matching videos + total count (ignoring
-/// pagination) so the front-end can show "N 件中 1–50" style navigation.
 pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, LibraryError> {
     let sort_by = q.sort_by.as_deref().unwrap_or("downloaded_at");
     let sort_dir = q.sort_order.as_deref().unwrap_or("desc");
@@ -226,7 +161,6 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
     let offset = q.offset.unwrap_or(0);
     let limit = q.limit.unwrap_or(100).min(500);
 
-    // Build WHERE clause and param list.
     let mut sql_where = Vec::new();
     let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
@@ -241,9 +175,6 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
             if fts_ok {
                 let p2 = params.len() + 1;
                 params.push(Box::new(fts_phrase(text)));
-                // コメント側は「コメント」タブの検索と同じく最新スナップショット
-                // だけを見る。旧スナップショットにしか無い語で動画がヒットすると、
-                // 開いた先 (最新スナップショット) にそのコメントが無い。
                 sql_where.push(format!(
                     "(v.title LIKE ?{p} OR EXISTS (\
                        SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p}\
@@ -301,10 +232,6 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
         sql_where.push(format!("v.uploader_id = ?{p}"));
     }
 
-    // 種別も指定された時だけ足す。ユーザ ID とチャンネル ID は別名前空間で
-    // 数値が衝突しうるので、両方指定できると混ざらない。
-    // 空文字は「種別不明 (NULL) のグループ」を指す — 投稿者一覧が種別ごとに
-    // 束ねている以上、その行を選んだら他の名前空間まで拾ってはいけない。
     if let Some(ref utype) = q.uploader_type {
         if utype.is_empty() {
             sql_where.push("v.uploader_type IS NULL".to_string());
@@ -340,7 +267,6 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
 
     let where_clause = format!("WHERE {}", sql_where.join(" AND "));
 
-    // Count query.
     let count_sql = format!("SELECT COUNT(*) FROM videos v {where_clause}");
     let total_count: i64 = conn.query_row(
         &count_sql,
@@ -348,13 +274,8 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
         |row| row.get(0),
     )?;
 
-    // Data query with pagination — rebuild params to add limit/offset.
-    // ランダム順の種はページングの前に積む (LIMIT/OFFSET より前の位置)。
     let order_clause = if sort_by == "random" {
         match q.random_seed {
-            // rowid は行ごとに異なり、法 2^31-1 は素数なので
-            // `(rowid * seed) % p` は seed ≢ 0 の限り単射 = 並びが重複しない。
-            // 同じ種なら毎回同じ順序になるのでページ送りしても取りこぼさない。
             Some(seed) => {
                 let seed_p = params.len() + 1;
                 params.push(Box::new(normalize_random_seed(seed)));
@@ -413,17 +334,12 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Batch-fetch tags.
     let mut items = rows;
     let ids: Vec<&str> = items.iter().map(|v| v.id.as_str()).collect();
     if !ids.is_empty() {
         let placeholders = std::iter::repeat_n("?", ids.len())
             .collect::<Vec<_>>()
             .join(",");
-        // DISTINCT が要る: tags の主キーは (video_id, name, source) なので、
-        // official と local の両方に同じタグが入っている動画では名前が重複する。
-        // UI (ライブラリのカード) はタグ名をキーにして each するため、重複すると
-        // Svelte が each_key_duplicate で落ちてグリッドごと描画されなくなる。
         let tag_sql = format!(
             "SELECT DISTINCT video_id, name FROM tags WHERE video_id IN ({placeholders}) \
              ORDER BY video_id, name"
@@ -456,7 +372,6 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
     })
 }
 
-/// Return aggregate statistics about the local library.
 pub fn get_stats(conn: &Connection) -> Result<LibraryStats, LibraryError> {
     let total_videos: i64 = conn
         .query_row(
@@ -482,8 +397,6 @@ pub fn get_stats(conn: &Connection) -> Result<LibraryStats, LibraryError> {
         )
         .unwrap_or(0);
 
-    // 投稿者の同一性は (ID, 種別)。ユーザとチャンネルは ID の名前空間が別なので、
-    // list_uploaders / 絞り込みと数え方を揃える。
     let unique_uploaders: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM (\
@@ -494,8 +407,6 @@ pub fn get_stats(conn: &Connection) -> Result<LibraryStats, LibraryError> {
         )
         .unwrap_or(0);
 
-    // タグ集計も「DL 済み動画」に揃える。video_path が外れた動画のタグまで
-    // 数えると、検索しても絶対に出てこない件数を表示してしまう。
     let unique_tags: i64 = conn
         .query_row(
             "SELECT COUNT(DISTINCT t.name) FROM tags t \
@@ -506,10 +417,6 @@ pub fn get_stats(conn: &Connection) -> Result<LibraryStats, LibraryError> {
         )
         .unwrap_or(0);
 
-    // Top 50 tags by frequency.
-    // 数えるのは「動画数」。tags の主キーは (video_id, name, source) なので、
-    // 同じタグが official と local の両方に入っている動画を COUNT(*) で数えると
-    // 2 件に膨らみ、チップの件数と実際の絞り込み結果がズレる。
     let mut tag_stmt = conn.prepare(
         "SELECT t.name, COUNT(DISTINCT t.video_id) AS cnt FROM tags t \
          JOIN videos v ON v.id = t.video_id \
@@ -525,7 +432,6 @@ pub fn get_stats(conn: &Connection) -> Result<LibraryStats, LibraryError> {
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Resolution distribution.
     let mut res_stmt = conn.prepare(
         "SELECT resolution, COUNT(*) AS cnt \
          FROM videos WHERE video_path IS NOT NULL AND resolution IS NOT NULL \
@@ -551,10 +457,6 @@ pub fn get_stats(conn: &Connection) -> Result<LibraryStats, LibraryError> {
     })
 }
 
-/// Fetch all distinct tag names in the library, ordered alphabetically.
-///
-/// 絞り込み候補として使うので、`get_stats` のタグ集計と同じく DL 済み動画に
-/// 付いているタグだけを返す (選んでも 0 件になる候補を出さない)。
 pub fn list_all_tags(conn: &Connection) -> Result<Vec<String>, LibraryError> {
     let mut stmt = conn.prepare(
         "SELECT DISTINCT t.name FROM tags t \
@@ -568,9 +470,6 @@ pub fn list_all_tags(conn: &Connection) -> Result<Vec<String>, LibraryError> {
     Ok(tags)
 }
 
-/// 動画 ID で 1 件取得する。プラグインの `library.get` action 用。
-/// 存在しない / video_path が無い (= まだローカルに DL されていない) 行は
-/// `None` を返す。
 pub fn get_video_by_id(
     conn: &Connection,
     id: &str,
@@ -621,7 +520,6 @@ pub fn get_video_by_id(
     Ok(row)
 }
 
-/// Fetch all distinct resolutions in the library.
 pub fn list_resolutions(conn: &Connection) -> Result<Vec<String>, LibraryError> {
     let mut stmt = conn.prepare(
         "SELECT DISTINCT resolution FROM videos \
@@ -634,11 +532,6 @@ pub fn list_resolutions(conn: &Connection) -> Result<Vec<String>, LibraryError> 
     Ok(resolutions)
 }
 
-// ---------------------------------------------------------------------------
-// Comment full-text search
-// ---------------------------------------------------------------------------
-
-/// A single comment match from a library-wide comment search.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentSearchHit {
@@ -660,22 +553,11 @@ pub struct CommentSearchResult {
     pub limit: u32,
 }
 
-/// 各動画の **最新スナップショットだけ** に絞る述語。
-///
-/// 再取得で複数スナップショットが積まれた動画は、これが無いと同じコメントが
-/// 何度も出てきたり、最新では消えたコメントが混ざったりして件数も膨らむ。
-/// 「最新」の定義は `snapshots::list_snapshots` (taken_at DESC, id DESC) と
-/// 揃えてあるので、ヒットから開いた動画ページが最初に選ぶスナップショットと
-/// 一致する。
 const LATEST_SNAPSHOT_ONLY: &str = "cs.id = (\
      SELECT cs2.id FROM comment_snapshots cs2 \
      WHERE cs2.video_id = cs.video_id \
      ORDER BY cs2.taken_at DESC, cs2.id DESC LIMIT 1)";
 
-/// Search local library comments via FTS5 trigram index.
-///
-/// `query` must be ≥ 3 characters (FTS5 trigram tokenizer requirement).
-/// Returns comments from downloaded videos, newest snapshot per video.
 pub fn search_comments(
     conn: &Connection,
     query: &str,
@@ -683,7 +565,6 @@ pub fn search_comments(
     limit: u32,
 ) -> Result<CommentSearchResult, LibraryError> {
     let limit = limit.min(200);
-    // 入力はコメント本文の literal 検索。FTS5 構文として解釈させない。
     let match_arg = fts_phrase(query);
 
     let count_sql = format!(
@@ -735,10 +616,6 @@ pub fn search_comments(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Uploader listing
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UploaderInfo {
@@ -746,16 +623,11 @@ pub struct UploaderInfo {
     pub uploader_name: Option<String>,
     pub video_count: i64,
     pub total_duration_sec: i64,
-    /// `"user"` / `"channel"`。オンライン検索へ条件を持ち出す時に
-    /// `userId` と `channelId` のどちらで絞るかがこれで決まる。
     pub uploader_type: Option<String>,
 }
 
-/// List all uploaders with video counts, ordered by count desc.
 pub fn list_uploaders(conn: &Connection, limit: u32) -> Result<Vec<UploaderInfo>, LibraryError> {
     let limit = limit.min(200);
-    // ユーザとチャンネルは ID の名前空間が別なので、数値が同じでも別の投稿者。
-    // 種別も込みで束ねないと 1 行に混ざり、種別のラベルも当てずっぽうになる。
     let mut stmt = conn.prepare(
         "SELECT uploader_id, uploader_name, COUNT(*) AS cnt, \
                 COALESCE(SUM(duration_sec), 0) AS total_dur, \
@@ -931,9 +803,6 @@ mod tests {
             .unwrap();
         }
 
-        // Add comments for sm1 to test FTS search.
-        // Must pass the correct video_path and tags so the upsert doesn't
-        // clear them (replace_tags_with_tx deletes official tags first).
         let sm1_for_comment = VideoRecord {
             id: "sm1".into(),
             title: "初音ミクの動画".into(),
@@ -1000,7 +869,6 @@ mod tests {
         )
         .unwrap();
         let titles: Vec<&str> = result.items.iter().map(|v| v.title.as_str()).collect();
-        // Game実況プレイ → 歌ってみた → 鏡音リンの楽曲 → 初音ミクの動画 → 演奏してみた (unicode order)
         assert!(
             titles.windows(2).all(|w| w[0] <= w[1]),
             "titles should be sorted asc: {titles:?}"
@@ -1125,7 +993,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(result.total_count, 3); // sm1(200), sm3(300), sm5(240)
+        assert_eq!(result.total_count, 3);
     }
 
     #[test]
@@ -1182,7 +1050,6 @@ mod tests {
     fn text_search_by_comment_fts() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // "弾幕です" ≥ 3 chars → FTS5
         let result = query_videos(
             &conn,
             &LibraryQuery {
@@ -1199,7 +1066,6 @@ mod tests {
     fn short_query_skips_fts() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // 2-char query should still work (LIKE-only, no FTS)
         let result = query_videos(
             &conn,
             &LibraryQuery {
@@ -1285,7 +1151,6 @@ mod tests {
         assert_eq!(stats.unique_uploaders, 3);
         assert!(!stats.top_tags.is_empty());
         assert!(!stats.resolution_distribution.is_empty());
-        // 1280x720 appears for sm1 and sm3
         let hd = stats
             .resolution_distribution
             .iter()
@@ -1360,7 +1225,6 @@ mod tests {
     fn filter_by_tags_and_tags_any_combined() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // AND: VOCALOID, OR: 初音ミク or 鏡音リン
         let result = query_videos(
             &conn,
             &LibraryQuery {
@@ -1390,7 +1254,6 @@ mod tests {
         .unwrap();
         assert_eq!(result.total_count, 5);
         assert_eq!(result.items.len(), 5);
-        // All IDs should be present, just in a random order.
         let ids: std::collections::HashSet<&str> =
             result.items.iter().map(|v| v.id.as_str()).collect();
         assert!(ids.contains("sm1"));
@@ -1404,7 +1267,6 @@ mod tests {
     fn search_comments_finds_match() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // "弾幕です" was inserted as a comment for sm1
         let result = search_comments(&conn, "弾幕で", 0, 10).unwrap();
         assert_eq!(result.total_count, 1);
         assert_eq!(result.items[0].video_id, "sm1");
@@ -1442,7 +1304,6 @@ mod tests {
             .collect::<Vec<_>>()
         };
 
-        // 同じ種ならページをまたいでも重複・欠落なく全件を辿れる。
         let mut seen: Vec<String> = Vec::new();
         for offset in [0, 2, 4] {
             seen.extend(page(offset));
@@ -1451,7 +1312,6 @@ mod tests {
         assert_eq!(seen.len(), 5);
         assert_eq!(unique.len(), 5, "ページ間で重複した: {seen:?}");
 
-        // 同じ種の再実行は同じ順序。
         assert_eq!(page(0), page(0));
     }
 
@@ -1459,7 +1319,6 @@ mod tests {
     fn random_seed_edge_values_still_order_deterministically() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // 種 0 / 法の倍数 / 負値でも「全行が同じキー」にはならず全件返る。
         let ids = |seed: i64| {
             query_videos(
                 &conn,
@@ -1500,7 +1359,6 @@ mod tests {
             .map(|v| v.id)
             .collect::<Vec<_>>()
         };
-        // 小さい種でも rowid 昇順のままにならない (乗数を撹拌しているため)。
         let downloaded_order = query_videos(&conn, &LibraryQuery::default())
             .unwrap()
             .items
@@ -1522,8 +1380,6 @@ mod tests {
     fn fts_syntax_characters_are_searched_literally() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // FTS5 のクエリ構文として解釈されると、以下はいずれも SQLite の
-        // エラーになっていた (`no such column: bar` / syntax error 等)。
         for q in ["foo-bar", "AND", "(paren", "\"quote", "うぽつ OR ", "a*b"] {
             let comments = search_comments(&conn, q, 0, 10);
             assert!(
@@ -1551,7 +1407,6 @@ mod tests {
     fn literal_search_still_matches_stored_comments() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // 引用符で包んでもフレーズ (部分一致) 検索として機能する。
         let result = search_comments(&conn, "すごい弾幕", 0, 10).unwrap();
         assert_eq!(result.total_count, 1);
         assert_eq!(result.items[0].video_id, "sm1");
@@ -1561,9 +1416,6 @@ mod tests {
     fn comment_paging_is_stable_across_posted_at_ties() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // posted_at が同一 (秒精度では普通に起こる) のコメントを複数積む。
-        // タイブレークが無いと OFFSET ページングで同じ行が 2 回出たり
-        // 取りこぼしたりする。
         let ties: Vec<CommentRecord> = (0..6)
             .map(|i| CommentRecord {
                 no: 10 + i,
@@ -1592,8 +1444,6 @@ mod tests {
     fn comment_search_uses_only_the_latest_snapshot() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // sm1 を再取得した体で 2 つ目のスナップショットを積む。1 件目にあった
-        // コメントは消え、新しいコメントだけが載っている状態。
         crate::library::snapshots::take_snapshot(
             &mut conn,
             "sm1",
@@ -1610,11 +1460,9 @@ mod tests {
         )
         .unwrap();
 
-        // 旧スナップショットにしか無いコメントはヒットしない。
         let old = search_comments(&conn, "すごい弾幕", 0, 10).unwrap();
         assert_eq!(old.total_count, 0);
 
-        // 最新スナップショットのコメントは 1 件だけ (重複しない)。
         let latest = search_comments(&conn, "弾幕コメント", 0, 10).unwrap();
         assert_eq!(latest.total_count, 1);
         assert_eq!(latest.items[0].content, "新しい弾幕コメント");
@@ -1624,8 +1472,6 @@ mod tests {
     fn tag_aggregates_only_count_downloaded_videos() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // ローカルファイルが失われた動画 (video_path=NULL) のタグは、
-        // 検索で絶対に出てこないので集計にも候補にも出さない。
         conn.execute(
             "INSERT INTO videos (id, title, duration_sec, status) \
              VALUES ('sm99', '未 DL', 100, 'active')",
@@ -1647,7 +1493,6 @@ mod tests {
         );
         let tags = list_all_tags(&conn).unwrap();
         assert!(!tags.contains(&"幽霊タグ".to_string()));
-        // unique_tags も同じスコープ (幽霊タグを除いた実数)。
         assert_eq!(stats.unique_tags as usize, tags.len());
     }
 
@@ -1655,9 +1500,6 @@ mod tests {
     fn duplicate_tag_sources_are_deduped_in_results() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // 同じタグ名が official と local の両方にある状態 (主キーは
-        // (video_id, name, source) なので両立する)。UI はタグ名をキーに
-        // each するため、重複したまま返すと描画ごと落ちる。
         conn.execute(
             "INSERT INTO tags (video_id, name, is_locked, source) \
              VALUES ('sm2', 'VOCALOID', 0, 'local')",
@@ -1681,7 +1523,6 @@ mod tests {
     fn video_text_search_also_uses_only_the_latest_snapshot() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // sm1 を再取得。旧スナップショットの「弾幕」は最新には無い。
         crate::library::snapshots::take_snapshot(
             &mut conn,
             "sm1",
@@ -1698,7 +1539,6 @@ mod tests {
         )
         .unwrap();
 
-        // 「コメント」タブと同じ結果になる (旧版のコメントでは動画も出ない)。
         let by_old = query_videos(
             &conn,
             &LibraryQuery {
@@ -1715,7 +1555,6 @@ mod tests {
             0
         );
 
-        // 最新スナップショットのコメントでは両方ヒットする。
         let by_new = query_videos(
             &conn,
             &LibraryQuery {
@@ -1732,7 +1571,6 @@ mod tests {
     fn empty_uploader_type_selects_the_unknown_group() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // 同じ ID で「種別不明 (NULL)」と「user」が混在する状態を作る。
         conn.execute(
             "UPDATE videos SET uploader_type = 'user' WHERE uploader_id = 'u2'",
             [],
@@ -1745,7 +1583,6 @@ mod tests {
         )
         .unwrap();
 
-        // 空文字 = NULL グループだけ (他の名前空間まで拾わない)。
         let unknown = query_videos(
             &conn,
             &LibraryQuery {
@@ -1758,7 +1595,6 @@ mod tests {
         assert_eq!(unknown.total_count, 1);
         assert_eq!(unknown.items[0].id, "sm102");
 
-        // 種別未指定 (None) なら従来どおり ID 全体。
         let all = query_videos(
             &conn,
             &LibraryQuery {
@@ -1774,8 +1610,6 @@ mod tests {
     fn top_tags_count_videos_not_tag_rows() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // tags の主キーは (video_id, name, source)。同じタグが別 source でも
-        // 入っている動画を 2 件と数えると、チップの件数と絞り込み結果がズレる。
         conn.execute(
             "INSERT INTO tags (video_id, name, is_locked, source) \
              VALUES ('sm2', 'VOCALOID', 0, 'local')",
@@ -1789,7 +1623,6 @@ mod tests {
             .iter()
             .find(|t| t.name == "VOCALOID")
             .expect("VOCALOID タグ");
-        // 実際に VOCALOID タグで絞り込める動画数と一致する。
         let filtered = query_videos(
             &conn,
             &LibraryQuery {
@@ -1806,7 +1639,6 @@ mod tests {
         let mut conn = setup();
         seed_library(&mut conn);
         let before = get_stats(&conn).unwrap().unique_uploaders;
-        // 同じ数値 ID のチャンネル動画は別の投稿者として数える。
         conn.execute(
             "UPDATE videos SET uploader_type = 'user' WHERE uploader_id IS NOT NULL",
             [],
@@ -1822,7 +1654,6 @@ mod tests {
         .unwrap();
         let after = get_stats(&conn).unwrap().unique_uploaders;
         assert_eq!(after, before + 1, "同じ ID でも種別が違えば別の投稿者");
-        // list_uploaders の行数とも一致する。
         assert_eq!(after as usize, list_uploaders(&conn, 200).unwrap().len());
     }
 
@@ -1830,7 +1661,6 @@ mod tests {
     fn uploader_id_and_type_are_separate_namespaces() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // 同じ数値 ID のチャンネル動画を足す (ユーザ ID とは別名前空間)。
         conn.execute(
             "UPDATE videos SET uploader_type = 'user' WHERE uploader_id = 'u2'",
             [],
@@ -1845,7 +1675,6 @@ mod tests {
         )
         .unwrap();
 
-        // 一覧はユーザとチャンネルを別行として返す。
         let uploaders = list_uploaders(&conn, 50).unwrap();
         let same_id: Vec<_> = uploaders.iter().filter(|u| u.uploader_id == "u2").collect();
         assert_eq!(
@@ -1860,7 +1689,6 @@ mod tests {
             .iter()
             .any(|u| u.uploader_type.as_deref() == Some("channel")));
 
-        // 絞り込みも種別込みで効く。
         let channel_only = query_videos(
             &conn,
             &LibraryQuery {
@@ -1873,7 +1701,6 @@ mod tests {
         assert_eq!(channel_only.total_count, 1);
         assert_eq!(channel_only.items[0].id, "sm100");
 
-        // 種別を指定しなければ従来どおり ID だけで引く。
         let both = query_videos(
             &conn,
             &LibraryQuery {
@@ -1889,7 +1716,6 @@ mod tests {
     fn list_uploaders_reports_uploader_type() {
         let mut conn = setup();
         seed_library(&mut conn);
-        // シードは uploader_type を入れないので、ここで channel に上書きする。
         conn.execute(
             "UPDATE videos SET uploader_type = 'channel' WHERE uploader_id = 'u3'",
             [],
@@ -1907,13 +1733,11 @@ mod tests {
         let mut conn = setup();
         seed_library(&mut conn);
         let uploaders = list_uploaders(&conn, 50).unwrap();
-        // sm1 was re-ingested with ..VideoRecord::default() which set
-        // uploader_id to None, so u1 only has sm2.
         assert_eq!(uploaders.len(), 3);
         let u1 = uploaders.iter().find(|u| u.uploader_id == "u1").unwrap();
-        assert_eq!(u1.video_count, 1); // sm2 only (sm1 uploader_id was cleared)
+        assert_eq!(u1.video_count, 1);
         let u2 = uploaders.iter().find(|u| u.uploader_id == "u2").unwrap();
-        assert_eq!(u2.video_count, 2); // sm3 + sm5
+        assert_eq!(u2.video_count, 2);
         let u3 = uploaders.iter().find(|u| u.uploader_id == "u3").unwrap();
         assert_eq!(u3.video_count, 1);
     }

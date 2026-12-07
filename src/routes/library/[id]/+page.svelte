@@ -48,9 +48,6 @@
   let error = $state<string | null>(null);
   let currentTime = $state(0);
   let comments = $state<PlayerComment[]>([]);
-  // コメ取得が「決着」したか (成功/失敗/取得不要のいずれかで確定)。
-  // load() リセット直後の一過性 comments=[] で PiP のコメ層を潰さないよう、
-  // mini への updateComments はこのフラグが true になってからのみ走らせる。
   let commentsSettled = $state(false);
 
   let ngRules = $state<NgRule[]>(listNgRules());
@@ -59,7 +56,6 @@
   let visibleComments = $derived(filterComments(ngRules, comments));
   let ngFilteredCount = $derived(comments.length - visibleComments.length);
 
-  // コメントスナップショット管理
   let snapshots = $state<CommentSnapshotRow[]>([]);
   let activeSnapshotId = $state<number | null>(null);
   let snapshotLoading = $state(false);
@@ -67,23 +63,16 @@
   let editingNoteId = $state<number | null>(null);
   let editingNoteText = $state('');
   let playerKey = $state(0);
-  // スナップショット切替時の再生位置復元用（テンプレート内で消費するので $state 禁止）
   let _pendingResumeTime: number | null = null;
-
-  // 動画は内蔵 HTTP サーバ (http://127.0.0.1:port/v/{id}/...) 経由で配信する。
-  // Blob URL は WebKitGTK + GStreamer の組合せだと後方 seek でガビガビになる。
 
   type PlayerRef = { seek: (t: number) => void; getVideo: () => HTMLVideoElement | null };
   let playerRef = $state<PlayerRef | undefined>();
   let videoId = $derived(page.params.id ?? '');
   let theme = $derived(getStr('appearance.theme'));
   let isClassicTheme = $derived(theme === 'niconico-classic');
-  // 説明文を最初から開いた状態で出すか (設定 appearance.expand_description)。
   let expandDescription = $derived(getBool('appearance.expand_description'));
   let loadingFor: string | null = null;
   let loop = $state(false);
-  // ユーザが Player の loop ボタンを明示的に操作したかを記録する。
-  // true の間は後段の自動再計算 (キュー変更によるリセットなど) を抑止する。
   let loopUserSet = $state(false);
 
   function computeDefaultLoop(id: string): boolean {
@@ -92,10 +81,6 @@
     return !(fromQueue && hasNextInQueue(id));
   }
 
-  // 「ユーザが今キュー再生中である」確証がある時だけ forceAutoplay。
-  // bookmark / shared URL で `?from=queue` 残骸付きでも、キューに乗って
-  // いない動画では `playback.autoplay=false` 設定を尊重する (codex
-  // r3283322762)。
   function shouldForceAutoplay(id: string): boolean {
     if (page.url.searchParams.get('from') !== 'queue') return false;
     const q = getQueue();
@@ -103,7 +88,6 @@
     return q.items[q.index]?.videoId === id;
   }
 
-  // キュー停止/進行で loop の既定値が変わるケースに追従する (codex review)。
   const unsubQueueLoop = subscribeQueue(() => {
     if (loopUserSet) return;
     const id = local?.videoId ?? videoId;
@@ -157,8 +141,6 @@
   async function load(id: string) {
     if (!id) return;
     loadingFor = id;
-    // 別動画を読み込み直したら「?t= を消費済み」の記録は捨てる。同じ動画へ
-    // 戻ってきた時に再び頭出しできるようにするため。
     consumedStartAt = null;
     pending = true;
     error = null;
@@ -169,7 +151,6 @@
     commentsSettled = false;
 
     try {
-      // 設定と再生情報を並列取得
       const [, result] = await Promise.all([loadSettings(), prepareLocalPlayback(id)]);
       loop = computeDefaultLoop(id);
       loopUserSet = false;
@@ -180,13 +161,10 @@
         return;
       }
       local = result;
-      // スナップショット一覧も並行取得
       await loadSnapshots(id);
-      // 使用中のスナップショットIDを記録。最初は最新を選択。
       if (snapshots.length > 0) {
         activeSnapshotId = snapshots[0].id;
       }
-      // 内蔵 HTTP サーバの URL を取る。Range 対応なので後方 seek が clean。
       try {
         localSrc = await localVideoUrl(id);
         if (result.localAudioPath) {
@@ -225,11 +203,7 @@
     if (videoId) setQueueIndexByVideoId(videoId);
   });
 
-  /** `?t=秒` の頭出し位置。コメント横断検索 (ライブラリ) からの遷移で付く。 */
   let startAtSec = $derived(parseStartTime(page.url.searchParams.get('t')));
-  /** 同じ (動画, 位置) へ二重にシークしないための消費済みキー。
-   *  スナップショット切替などで Player が作り直された時に、ユーザが
-   *  動かした再生位置を URL の t で巻き戻さないためのガード。 */
   let consumedStartAt: string | null = null;
 
   $effect(() => {
@@ -238,11 +212,6 @@
     if (t == null || !id) return;
     const key = `${id}@${t}`;
     if (consumedStartAt === key) return;
-    // Player がマウントされるまで待つ (playerRef は $state なので現れた時に
-    // この effect が再実行される)。resumePosition 経由にしないのは、Player 側の
-    // 「終端近くの resume は先頭へ戻す」ガードに ?t= まで弾かれるため。
-    // seek() は metadata 未ロードなら pendingSeek に退避され、resume 復元の
-    // 後に範囲内へクランプして適用されるので、終端近くのコメントにも飛べる。
     if (!playerRef) return;
     consumedStartAt = key;
     playerRef.seek(t);
@@ -292,8 +261,6 @@
     if (local && time > 0) {
       saveResumePosition(local.videoId, time);
     }
-    // PiP 音声引き継ぎ中はページ側 currentTime をストアに書く。
-    // mini が引き継ぎ瞬間にここへシークすることで音声の巻き戻しを防ぐ。
     if (
       local &&
       miniPlayer.active &&
@@ -337,10 +304,7 @@
 
   function openPipForCurrentVideo(): boolean {
     if (!local || !localSrc) return false;
-    // 同じ動画で既に PiP 起動済み (音声引き継ぎ中も含む) なら何もしない。
     if (miniPlayer.active && miniPlayer.source?.videoId === local.videoId) return false;
-    // 別動画が PiP 稼働中ならこのページの Player はマウントされていない。
-    // 再生中でない動画を PiP 化することは無いので、現在の PiP をそのまま維持する。
     if (
       miniPlayer.active &&
       !!miniPlayer.source?.videoId &&
@@ -350,9 +314,7 @@
     }
     const vid = playerRef?.getVideo();
     const t = vid?.currentTime ?? currentTime ?? 0;
-    // 起動時点で再生中だった場合のみ mini の無音ロード→引き継ぎフローを使う。
     const wasPlaying = vid != null && !vid.paused && !vid.ended;
-    // パラ遷移で local が書き換わっても影響を受けないようスナップ。
     const snapVideoId = local.videoId;
     const snapTitle = local.title;
     const snapSrc = localSrc;
@@ -384,7 +346,6 @@
   }
 
   function togglePip() {
-    // 音声引き継ぎ中も同じ動画なら「PiP 化済み」扱いで閉じる。
     if (miniPlayer.active && miniPlayer.source?.videoId === (local?.videoId ?? '')) {
       miniPlayer.close();
       return;
@@ -392,16 +353,12 @@
     openPipForCurrentVideo();
   }
 
-  // 音声引き継ぎが完了するまでプレースホルダへ切り替えない (音切れ防止)。
   let pipActiveForThis = $derived(
     miniPlayer.active &&
       miniPlayer.audioOwned &&
       miniPlayer.source?.videoId === (local?.videoId ?? ''),
   );
 
-  // グローバル単一アクティブ Player 不変条件: PiP が別動画で稼働中なら、ここでも
-  // Player を絶対にマウントしない。audioOwned に関係なく排他する (引き継ぎ中も同様)。
-  // これが無いと PiP (動画 A) + ページ Player (動画 B) で二重再生になる。
   let pipActiveForOther = $derived(
     miniPlayer.active &&
       !!miniPlayer.source?.videoId &&
@@ -409,20 +366,12 @@
   );
   let pipExpandHref = $derived(miniPlayer.expandHref || '/');
   let pipOtherTitle = $derived(miniPlayer.title || 'ミニプレイヤー');
-  // PiP 中はミニ側で取得済みコメの方が新しい可能性があるので、ミニ側にも反映。
-  // ただし load() 直後の comments=[] (ローディング中の一過性空配列) で
-  // mini を上書きすると PiP のコメ層が destroy されてしまうので、コメ取得が
-  // 決着 (commentsSettled=true) してからのみ更新する。NG ルールで全件除外
-  // された結果の [] のような「正当な空」は commentsSettled 後に発生するので
-  // このガードを通って mini へ伝播する。
   $effect(() => {
     if (pipActiveForThis && local && commentsSettled) {
       miniPlayer.updateComments(local.videoId, visibleComments, comments);
     }
   });
 
-  // 音声引き継ぎ中、ソース側 Player の paused 状態をストアへ反映する。
-  // 引き継ぎ完了前にユーザが停止した意図を mini へ引き継ぐため。
   $effect(() => {
     if (!local) return;
     if (!miniPlayer.active) return;
@@ -469,16 +418,13 @@
     try {
       const cs = await loadSnapshotComments(snapId);
       const newComments = cs.map(dtoToPlayerComment);
-      // 現在の再生位置を保存
       const vid = playerRef?.getVideo();
       const t = vid ? vid.currentTime : currentTime;
       _pendingResumeTime = t;
-      // 全 state を同期的に更新（Svelte が一括で処理 → Player を即再マウント）
       comments = newComments;
       commentsSettled = true;
       activeSnapshotId = snapId;
       playerKey++;
-      // スナップショット一覧は後で更新（表示のみ、ブロッキング不要）
       void loadSnapshots(videoId);
     } catch (e) {
       snapshotMessage = `コメント読込失敗: ${e}`;
@@ -511,7 +457,6 @@
       await loadSnapshots(videoId);
       if (activeSnapshotId === snapId) {
         activeSnapshotId = null;
-        // 削除後、必要なら最新に戻す
         if (snapshots.length > 0) {
           await switchSnapshot(snapshots[0].id);
         } else {
@@ -545,9 +490,6 @@
     }
   }
 
-  // ---- コメント焼き込みエクスポート ----
-  // WebView 上で niconicomments が 1 フレームずつ描画 → Rust 経由で ffmpeg へ
-  // 流し込んで元動画へ合成する (niconicomments-convert と同方式)。
   let burnInOpen = $state(false);
   let burnInRunning = $state(false);
   let burnInPercent = $state(0);
@@ -556,7 +498,6 @@
   let burnInResultPath = $state<string | null>(null);
   let binFontScale = $state(1.0);
   let binOpacity = $state(1.0);
-  // 出力幅 (null = 元動画準拠)。高さは 16:9 で自動算出。
   let binWidth = $state<number | null>(null);
   let binFps = $state(30);
   let binOutputDir = $state<string | null>(null);
@@ -592,7 +533,6 @@
     burnInResultPath = null;
     burnInAbort = new AbortController();
     try {
-      // アクティブなスナップショットのコメントを取得して焼き込む。
       const dto = await loadSnapshotComments(activeSnapshotId);
       const snapComments = dto.map(dtoToPlayerComment);
       if (snapComments.length === 0) {
@@ -640,7 +580,6 @@
   async function revealExport() {
     if (!burnInResultPath) return;
     try {
-      // 出力ファイルの親フォルダを既定のファイラで開く。
       const dir = burnInResultPath.replace(/[\\/][^\\/]*$/, '');
       await shellOpen(dir);
     } catch (e) {
@@ -881,15 +820,12 @@
         {#if lp.description}
           <details open={expandDescription}>
             <summary>説明文</summary>
-            <!-- 説明文の HTML はサニタイズ済みのものだけを `{@html}` に渡す。
-                 詳細は src/lib/sanitize.ts のコメントを参照。 -->
             <!-- eslint-disable-next-line svelte/no-at-html-tags -->
             <p class="desc">{@html sanitizeDescriptionHtml(lp.description)}</p>
           </details>
         {/if}
       </div>
 
-      <!-- コメントスナップショット管理 -->
       <div class="snapshot-section">
         <h3>コメントスナップショット</h3>
         {#if snapshotMessage}
@@ -983,7 +919,6 @@
           </button>
         </div>
 
-        <!-- コメント焼き込みエクスポート (Phase 1.9) -->
         <div class="burnin-section">
           <button
             type="button"
@@ -1172,9 +1107,6 @@
   .danger-btn:hover {
     background: var(--theme-danger-bg);
   }
-  /* クラシック時、ヘッダ右側のローカルバッジ・ghost/danger ボタンは
-     デフォルトのままだと白背景に薄色のテキストで「ボタンが消える」状態
-     になる。video 側 dl-btn と同じ凸凹陰影の角丸 3px ボタンへ揃える。 */
   .page.classic .local-badge {
     border-radius: 3px;
     background: linear-gradient(180deg, #fffdf9 0%, #e9f0e3 100%);
@@ -1599,7 +1531,6 @@
     display: none !important;
   }
 
-  /* コメントスナップショット管理 */
   .snapshot-section {
     background: var(--theme-surface-2);
     border: 1px solid var(--theme-border);
@@ -1773,7 +1704,6 @@
     cursor: not-allowed;
   }
 
-  /* コメント焼き込みエクスポート */
   .burnin-section {
     margin-top: 12px;
     padding-top: 12px;

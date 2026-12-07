@@ -1,9 +1,3 @@
-// Tauri command への薄いラッパ (src/lib/api.ts と同じスタイル)。
-//
-// 個別の plugin_* command をフロント側で呼ぶための関数を提供する。
-// ここから直接呼ぶのは host / 設定画面 / loader のみで、プラグイン本体
-// は `ctx.invoke()` を経由する (ctx は loader が組み立てる)。
-
 import { invoke } from '@tauri-apps/api/core';
 import type { PluginInfo, PluginManifest } from './types';
 
@@ -28,7 +22,5 @@ export function pluginSetEnabled(id: string, enabled: boolean): Promise<void> {
 }
 
 export function pluginInvoke(pluginId: string, action: string, payload: unknown): Promise<unknown> {
-  // Rust 側コマンド引数名は `plugin_id` (snake_case) → Tauri が JS から
-  // camelCase で受け取って snake_case に変換するが、明示しておく。
   return invoke<unknown>('plugin_invoke', { pluginId, action, payload });
 }

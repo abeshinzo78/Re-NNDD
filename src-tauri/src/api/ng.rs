@@ -1,18 +1,3 @@
-//! ニコニコ側の視聴者 NG 設定 (`nvapi GET /v1/users/me/ng-comments/client`)。
-//!
-//! 公式 Android アプリ (9.19.0) の dex にある経路 (`/v1/users/me/ng-comments/client`
-//! と `…/items`) で、Web も同じものを使う。ここは取り込み (読むだけ) の用途で、
-//! ニコニコ側へは書き込まない。
-//!
-//! 応答 (2026-11 実測): `{ data: { revision, count, items: [{ type, source, registeredAt }] } }`。
-//! `type` ごとの判定は Web プレイヤーの実装に合わせて読む:
-//! - `word`: コメント本文 (改行を除く) の部分一致。大文字小文字を区別しない
-//! - `id`: コメントの `userId` と一致
-//! - `command`: `source` を空白で区切った全トークンがコメントのコマンドに含まれる
-//!   (大文字小文字を区別しない)。`184` だけはコマンドが `184` だけのコメントに当たる
-//!
-//! 視聴データ (`comment.ng.viewer`) にも同じ一覧が入っている。
-
 use std::sync::Arc;
 
 use reqwest::{header, StatusCode};
@@ -26,7 +11,6 @@ use crate::error::ApiError;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewerNgItem {
-    /// `word` / `id` / `command`。知らない種別もそのまま渡す (フロントが数える)。
     #[serde(rename = "type")]
     pub kind: String,
     pub source: String,
@@ -42,11 +26,8 @@ pub struct ViewerNgList {
     pub items: Vec<ViewerNgItem>,
 }
 
-/// `GET /v1/users/me/ng-comments/client` の本文を読む。
 pub fn parse_viewer_ng(body: &[u8]) -> Result<ViewerNgList, ApiError> {
     let data = nvapi::parse_data("ng-comments/client", body)?;
-    // `items` が無いのを「0 件」と取り違えない (取り込みで何も起きないだけだが、
-    // 形が変わったことには気付けるようにする)。
     let Some(raw_items) = data.get("items").and_then(Value::as_array) else {
         return Err(ApiError::ResponseShape(
             "ng-comments/client response has no items".into(),
@@ -87,7 +68,6 @@ impl ViewerNgClient {
         Self::with_base(nvapi::NVAPI_BASE, session)
     }
 
-    /// テスト用に nvapi の base を差し替える。
     pub fn with_base(nvapi_base: &str, session: Arc<SessionStore>) -> Result<Self, ApiError> {
         Ok(Self {
             http: nvapi::build_http()?,
@@ -96,7 +76,6 @@ impl ViewerNgClient {
         })
     }
 
-    /// ログイン中のアカウントの視聴者 NG 設定を取る。
     pub async fn fetch(&self) -> Result<ViewerNgList, ApiError> {
         let Some(cookie) = self.session.session_cookie() else {
             return Err(ApiError::InvalidQuery(
@@ -139,7 +118,6 @@ mod tests {
     fn parses_the_viewer_ng_list() {
         let list = parse_viewer_ng(LIST.as_bytes()).unwrap();
         assert_eq!(list.revision, Some(25));
-        // 空のパターンは捨てる
         assert_eq!(list.items.len(), 3);
         assert_eq!(list.items[0].kind, "word");
         assert_eq!(list.items[0].source, "ネタバレ");

@@ -1,16 +1,3 @@
-/**
- * ランキング NG 用の動画タグ取得ヘルパー。
- *
- * Rust の `fetch_video_tags` コマンドで `(name, isLocked)` のタグ情報を取る
- * (軽量な getthumbinfo XML を使い、読めなければ watch データから取る)。
- * 以前は watch ページ HTML を `@kongyo2/nicotag-api` で読んでいたが、2026 年に
- * 埋め込みが `$watchV4` 形へ変わって読めなくなった (失敗は「タグ未取得」扱いに
- * なるので、タグ系の NG ルールが黙って効かなくなっていた)。
- *
- * 結果はプロセス内 Map と localStorage に TTL 付きでキャッシュする。
- * 取得は呼び出し側が指定する並行度で並列化する (デフォルト 8)。
- */
-
 import { fetchVideoTags } from '$lib/api';
 import type { RankingTagInfo } from '$lib/stores/ngRules';
 
@@ -18,7 +5,7 @@ type CacheEntry = { tags: RankingTagInfo[]; fetchedAt: number };
 
 const memCache = new Map<string, CacheEntry>();
 const LS_KEY = 'nndd:rankingTagCache';
-const TTL_MS = 24 * 60 * 60 * 1000; // 24h
+const TTL_MS = 24 * 60 * 60 * 1000;
 
 let lsLoaded = false;
 function loadLs(): void {
@@ -78,10 +65,6 @@ export type FetchTagsOptions = {
   signal?: AbortSignal;
 };
 
-/**
- * 与えられた動画 ID 群のタグをまとめて取得する。キャッシュ済みは即返す。
- * 戻り値は `id -> tags` の Map。失敗した ID は `undefined` のままになる。
- */
 export async function fetchTagsBulk(
   videoIds: ReadonlyArray<string>,
   opts: FetchTagsOptions = {},
@@ -129,7 +112,6 @@ export async function fetchTagsBulk(
   return result;
 }
 
-/** デバッグ用 — キャッシュ全クリア。 */
 export function clearTagCache(): void {
   memCache.clear();
   if (typeof localStorage !== 'undefined') {

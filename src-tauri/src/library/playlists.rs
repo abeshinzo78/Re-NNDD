@@ -63,8 +63,6 @@ fn playlist_item_from_row(row: &Row<'_>) -> rusqlite::Result<PlaylistItem> {
     })
 }
 
-/// プレイリスト本体の `updated_at` を `now` で更新する。アイテムの追加/削除/
-/// 並び替えが起きた時に親プレイリストの順序を最新化したい場合に使う。
 fn touch_playlist(conn: &Connection, playlist_id: i64, now: i64) -> rusqlite::Result<usize> {
     conn.execute(
         "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
@@ -195,8 +193,6 @@ pub fn add_playlist_item(
     })
 }
 
-/// `op` (`playlist_items` への DML) を実行し、影響行が 1 件以上あったときに
-/// 親プレイリストの `updated_at` を更新する。戻り値は「実際に行が動いたか」。
 fn modify_item_and_touch(
     conn: &Connection,
     playlist_id: i64,

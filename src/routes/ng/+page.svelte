@@ -43,7 +43,6 @@
   });
   onDestroy(() => unsub?.());
 
-  // New-rule form state
   let nTarget = $state<NgTargetType>('comment_body');
   let nMode = $state<NgMatchMode>('partial');
   let nPattern = $state('');
@@ -53,7 +52,6 @@
   let nScopeComment = $state(true);
   let nError = $state<string | null>(null);
 
-  // Filter UI
   let filterTarget = $state<'' | NgTargetType>('');
   let filterText = $state('');
   let showDisabled = $state(true);
@@ -69,15 +67,12 @@
     }),
   );
 
-  // Default scope by target type
   $effect(() => {
     if (nTarget === 'comment_body' || nTarget === 'comment_user') {
       nScopeComment = true;
       nScopeSearch = false;
       nScopeRanking = false;
     } else if (nTarget === 'uploader_name') {
-      // 投稿者名はランキング限定 (検索 API のレスポンスに名前フィールドが
-      // 無く isHitBlocked 側で評価できないため、search scope だと no-op)
       nScopeComment = false;
       nScopeSearch = false;
       nScopeRanking = true;
@@ -123,10 +118,8 @@
     clearAllNgRules();
   }
 
-  // ---- Import / Export ----
   let importMessage = $state<string | null>(null);
 
-  // ---- ニコニコの NG 設定の取り込み (オプション機能) ----
   let niconicoImportEnabled = $derived(getBool('ng.niconico_import_enabled'));
   let niconicoImporting = $state(false);
 

@@ -1,29 +1,16 @@
-//! プラグインの `manifest.json` 表現とバリデーション。
-//!
-//! ID/version/entry/permissions のいずれかが規約外の場合は
-//! `InvalidManifest` を返す。受け入れたあとで Rust 側 dispatcher / フロント側
-//! host がさらに踏み込んだ enforcement (permission チェック, key prefix 強制)
-//! を行うが、ここではまず「壊れた JSON が DB に入らない」ことを保証する。
-
 use std::collections::BTreeSet;
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-/// プラグインに付与可能な権限の正式名一覧。
-/// `permissions[]` にこれ以外の文字列があれば install 段階で拒否する。
-///
-/// 新権限を追加するときは `crate::plugins::dispatcher` 内の
-/// `required_permission` (action → permission マップ) にも追記する。
-/// `permission_map_is_consistent` テストが両者の整合性を回帰防止する。
 pub const ALLOWED_PERMISSIONS: &[&str] = &[
     "net.fetch",
     "library.read",
     "settings.read",
     "settings.write",
     "notify",
-    "player.control", // `player.command` で再生/一時停止/シーク等を操作する
-    "commands",       // `ctx.commands.register` でコマンドパレットに項目を追加
+    "player.control",
+    "commands",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,9 +48,6 @@ pub enum ManifestError {
 }
 
 impl PluginManifest {
-    /// JSON 文字列からパース + バリデート。`app_version` は現在実行中のアプリ
-    /// のバージョン (`env!("CARGO_PKG_VERSION")`)。`None` を渡すと minAppVersion
-    /// チェックを skip する (テスト用)。
     pub fn parse_and_validate(
         json: &str,
         app_version: Option<&str>,
@@ -133,9 +117,6 @@ impl PluginManifest {
     }
 }
 
-/// id は `^[a-z0-9][a-z0-9._-]{2,63}$` 相当 (長さ 3..=64)。
-/// regex をモジュール static に握らずに手書きでチェックすることで
-/// clippy の OnceLock unwrap_used 警告を回避し、依存も減らす。
 pub fn is_valid_plugin_id(s: &str) -> bool {
     let len = s.len();
     if !(3..=64).contains(&len) {
@@ -158,10 +139,6 @@ pub fn is_valid_plugin_id(s: &str) -> bool {
     true
 }
 
-/// entry ファイルパスとして安全か。
-/// - 拡張子 .js / .mjs
-/// - `..` / `/` / `\` / `:` (Windows drive) を含まない
-/// - 空でない
 fn is_valid_entry(s: &str) -> bool {
     if s.is_empty() || s.len() > 200 {
         return false;

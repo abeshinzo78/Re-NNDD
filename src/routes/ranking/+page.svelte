@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { invoke } from '@tauri-apps/api/core';
-  import { extractAndParse, GENRE_KEY_BY_NAME, type RankingItem } from '@kongyo2/nicoran-api';
+  import { GENRE_KEY_BY_NAME, type RankingItem } from '$lib/nicoran';
+  import { fetchRankingPage } from '$lib/rankingFetch';
   import { formatNumber, formatDate, formatDuration, videoUrl } from '$lib/format';
   import { quickDownload } from '$lib/quickDownload';
   import {
@@ -30,8 +31,6 @@
     | 'mylistCount'
     | 'likeCount';
 
-  // 表示名は niconico 公式ランキングの現行のラベル
-  // (`$getTeibanRankingFeaturedKeys`、2026-10 確認) に合わせている。
   const GENRES: { value: GenreName; label: string }[] = [
     { value: 'all', label: '総合' },
     { value: 'game', label: 'ゲーム' },
@@ -66,8 +65,6 @@
     { value: 'total', label: '全期間' },
   ];
 
-  // ショートランキング (nvapi /v2/search/video) で指定できるソートキー。
-  // hot は内部的に sortOrder=none、その他は desc 固定 (バックエンド側で付与)。
   const SHORT_SORTS: { value: ShortSortKey; label: string }[] = [
     { value: 'hot', label: '人気' },
     { value: 'viewCount', label: '再生数' },
@@ -77,12 +74,8 @@
     { value: 'likeCount', label: 'いいね数' },
   ];
 
-  // nvapi /v2/search/video?selectContentType=short が `genres` で受け付ける
-  // 値。公式ランキングの一部ジャンル (vocaloid 等) は受け付けないので、
-  // ショートモード時にだけ無効化する。`'all'` は API に渡さない (=全ジャンル)。
-  // バックエンドの `SHORT_GENRES` (commands.rs) と同期させること。
   const SHORT_GENRE_MAP: Partial<Record<GenreName, string>> = {
-    all: '', // 空 = ジャンル指定無し
+    all: '',
     anime: 'anime',
     game: 'game',
     music: 'music_sound',
@@ -116,14 +109,12 @@
   let showNgPanel = $state(false);
   let rankingRuleCount = $state(0);
 
-  // 動画 ID -> タグ配列。未取得は undefined。
   const tagMap: SvelteMap<string, RankingTagInfo[] | undefined> = new SvelteMap();
   let tagFetching = $state(false);
   let tagFetchDone = $state(0);
   let tagFetchTotal = $state(0);
   let tagAbort: AbortController | null = null;
 
-  // タグ系のランキング NG ルールが 1 件でもあればタグ取得が必要。
   let needsTags = $derived(
     ngRules.some((r) => r.enabled && r.scopeRanking && r.targetType === 'tag'),
   );
@@ -161,15 +152,12 @@
     };
   });
 
-  // ルール変更 or items 変更時にタグを取り直す (必要な場合)
   $effect(() => {
-    // 依存を明示
     const _ = needsTags;
     const ids = items.map((i) => i.id);
     if (_ && ids.length > 0) {
       void loadTagsFor(ids);
     } else if (!_ && tagFetching) {
-      // タグ系ルールが消えたら進行中の取得を中断
       tagAbort?.abort();
       tagAbort = null;
       tagFetching = false;
@@ -177,9 +165,6 @@
   });
 
   async function loadTagsFor(ids: string[]) {
-    // すでにキャッシュ済みのものを Map に流し込む。
-    // `tagMap` に id が存在しても値が undefined のもの (= 前回の placeholder
-    // か取得失敗) はキャッシュ済みとは見なさず、再取得対象に含める。
     let needsFetch = false;
     for (const id of ids) {
       const cached = getCachedTags(id);
@@ -211,9 +196,6 @@
       if (ctrl.signal.aborted) return;
       for (const [id, tags] of result) tagMap.set(id, tags);
     } finally {
-      // 自分が現役のコントローラのときだけ in-progress フラグを下ろす。
-      // 並走中に新しい loadTagsFor が走った場合、古い finally で flag を
-      // 落とすと新しい fetch の進行表示が消えてしまうため。
       if (tagAbort === ctrl) {
         tagAbort = null;
         tagFetching = false;
@@ -221,10 +203,10 @@
     }
   }
 
-  // ショートランキングは公式ランキング HTML (ジャンル+期間で出し分け) と違い、
-  // niconico の検索 API (`/v2/search/video?selectContentType=short`) を裏で
-  // 叩く別建ての取得経路。期間タブは利かないので隠す。
+  let fetchSeq = 0;
+
   async function runFetch() {
+    const seq = ++fetchSeq;
     pending = true;
     error = null;
     try {
@@ -240,6 +222,7 @@
           page,
           pageSize: 50,
         });
+        if (seq !== fetchSeq) return;
         items = resp.items;
         hasNext = resp.hasNext;
         const sortLabel = SHORT_SORTS.find((s) => s.value === shortSort)?.label ?? shortSort;
@@ -247,10 +230,8 @@
         label = `ショート - ${genreLabel} - ${sortLabel}`;
       } else {
         const genreKey = GENRE_KEY_BY_NAME[genre];
-        const params = new URLSearchParams({ term, page: String(page) });
-        const url = `https://www.nicovideo.jp/ranking/genre/${genreKey}?${params}`;
-        const html = await invoke<string>('fetch_ranking_html', { url });
-        const { parsed } = extractAndParse(html);
+        const parsed = await fetchRankingPage(genreKey, term, page);
+        if (seq !== fetchSeq) return;
         const ranking = parsed.data.response.$getTeibanRanking.data;
         items = ranking.items;
         hasNext = ranking.hasNext;
@@ -258,17 +239,16 @@
       }
       fetchedAt = new Date().toISOString();
     } catch (e) {
+      if (seq !== fetchSeq) return;
       error = String(e);
       items = [];
       hasNext = false;
     } finally {
-      pending = false;
+      if (seq === fetchSeq) pending = false;
     }
   }
 
   function onChangeGenre(g: GenreName) {
-    // ショートモードで未対応ジャンルが選ばれた場合、API が 400 を返す前に
-    // ガード (UI 側で既に disabled だが、保険として)。
     if (rankShort && !(g in SHORT_GENRE_MAP)) return;
     genre = g;
     page = 1;
@@ -290,7 +270,6 @@
   function onToggleShort() {
     rankShort = !rankShort;
     page = 1;
-    // ショート未対応ジャンルが選ばれていたら「総合」に戻す。
     if (rankShort && !(genre in SHORT_GENRE_MAP)) genre = 'all';
     void runFetch();
   }
@@ -558,7 +537,6 @@
               title="ライブラリにダウンロード"
               >{dlPending.has(item.id) ? '\u23F3' : '\u2B07'}</button
             >
-            <!-- \u30D7\u30E9\u30B0\u30A4\u30F3\u304C\u3042\u308B\u5834\u5408\u3060\u3051 \u22EF \u30DC\u30BF\u30F3\u304C\u73FE\u308C\u308B (0 \u4EF6\u306A\u3089 DOM \u3054\u3068\u7121\u3057)\u3002 -->
             <VideoActionMenu
               video={{
                 contentId: item.id,

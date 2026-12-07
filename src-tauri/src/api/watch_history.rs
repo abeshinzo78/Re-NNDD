@@ -1,17 +1,3 @@
-//! ニコニコ側の視聴履歴 (`nvapi /v2/users/me/watch/history/*`)。
-//!
-//! 今は再生位置の保存だけを持つ:
-//! `PUT /v2/users/me/watch/history/playback-position` (JSON `{ videoId, seconds }`)。
-//! 公式 Android アプリ (9.19.0) の dex にある経路 (同アプリの「レジューム再生
-//! (続きから再生)」) で、Web プレイヤーもログイン中かつ `okReason == PURELY` の時に
-//! 一時停止・ページ離脱で送っている (見終わった時は 0)。
-//!
-//! 実測 (2026-11):
-//! - 本文のキーは `videoId` (`watchId` だと 400 INVALID_PARAMETER)。
-//! - `X-Request-With` が無いと 400、ゲスト (Cookie なし) は 401。
-//! - 保存した位置は視聴データの `player.initialPlayback.positionSec` に返るが、
-//!   プレミアム会員以外は null (ニコニコ側の続きから再生はプレミアム機能)。
-
 use std::sync::Arc;
 
 use reqwest::header;
@@ -20,7 +6,6 @@ use crate::api::auth::SessionStore;
 use crate::api::nvapi;
 use crate::error::ApiError;
 
-/// 位置の上限。これより長い動画は無いので、壊れた値は送らない。
 const MAX_SECONDS: f64 = 60.0 * 60.0 * 24.0 * 7.0;
 
 pub struct WatchHistoryClient {
@@ -34,7 +19,6 @@ impl WatchHistoryClient {
         Self::with_base(nvapi::NVAPI_BASE, session)
     }
 
-    /// テスト用に nvapi の base を差し替える。
     pub fn with_base(nvapi_base: &str, session: Arc<SessionStore>) -> Result<Self, ApiError> {
         Ok(Self {
             http: nvapi::build_http()?,
@@ -43,7 +27,6 @@ impl WatchHistoryClient {
         })
     }
 
-    /// 再生位置 (秒) をニコニコの視聴履歴へ保存する。ログインしていなければ送らない。
     pub async fn save_playback_position(
         &self,
         video_id: &str,
@@ -64,7 +47,6 @@ impl WatchHistoryClient {
             "{}/v2/users/me/watch/history/playback-position",
             self.nvapi_base
         );
-        // 小数 3 桁に丸める (Web プレイヤーは currentTime をそのまま送る)。
         let seconds = (seconds * 1000.0).round() / 1000.0;
         let response = nvapi::with_frontend_headers(self.http.put(&url))
             .header(header::CONTENT_TYPE, "application/json")
@@ -102,7 +84,6 @@ mod tests {
             .match_header("x-frontend-id", "6")
             .match_header("x-frontend-version", "0")
             .match_header("x-request-with", "https://www.nicovideo.jp")
-            // domand_bid は付けない
             .match_header("cookie", "user_session=user_session_1_abc")
             .match_body(mockito::Matcher::Json(
                 serde_json::json!({ "videoId": "sm9", "seconds": 42.123 }),

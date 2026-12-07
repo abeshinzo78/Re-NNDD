@@ -1,11 +1,3 @@
-//! ffmpeg を使った copy-mux + faststart。
-//!
-//! niconico Domand が返す CMAF fMP4 を **再生互換性の高い MP4** に作り直す。
-//! 再エンコードはしない (`-c copy`) ので CPU 軽い。`+faststart` で moov を
-//! 先頭に持ってきて、`<video>` のシーク開始がすぐ始まるようにする。
-//!
-//! ffmpeg がインストールされていない / 失敗した場合は呼び出し側で fallback。
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -22,11 +14,8 @@ const NICO_REFERER: &str = "https://www.nicovideo.jp/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MuxOutcome {
-    /// 1 ファイルへの統合に成功 (映像+音声 / 映像のみ問わず)
     Success,
-    /// ffmpeg がインストールされていない (PATH に無い)
     FfmpegNotFound,
-    /// ffmpeg はあるが処理に失敗した
     FfmpegFailed { stderr: String },
 }
 
@@ -64,7 +53,6 @@ fn apply_domand_http_options(cmd: &mut tokio::process::Command, cookie_header: O
         .arg(domand_headers(cookie_header));
 }
 
-/// `ffmpeg` バイナリが PATH またはバンドルにあるか確認。
 pub async fn is_ffmpeg_available(app: Option<&tauri::AppHandle>) -> bool {
     let r = tools::ffmpeg(app);
     if matches!(r.source, tools::BinarySource::NotFound) {
@@ -80,9 +68,6 @@ pub async fn is_ffmpeg_available(app: Option<&tauri::AppHandle>) -> bool {
     }
 }
 
-/// 映像 + 音声の 2 ファイルを `output` に copy-mux する。
-/// `audio` が None なら映像のみを faststart 付きで作り直す。
-/// `app` を渡すとバンドル ffmpeg を優先で使う。
 pub async fn remux(
     app: Option<&tauri::AppHandle>,
     video: &Path,
@@ -93,7 +78,6 @@ pub async fn remux(
     if matches!(ff.source, tools::BinarySource::NotFound) {
         return Ok(MuxOutcome::FfmpegNotFound);
     }
-    // 既存 output があると ffmpeg が対話 prompt を出すので消しておく。
     if output.exists() {
         let _ = tokio::fs::remove_file(output).await;
     }
@@ -108,11 +92,7 @@ pub async fn remux(
     if let Some(a) = audio {
         cmd.arg("-i").arg(a);
     }
-    cmd.arg("-c")
-        .arg("copy")
-        // moov を先頭に。`<video>` のロード初動が早い。
-        .arg("-movflags")
-        .arg("+faststart");
+    cmd.arg("-c").arg("copy").arg("-movflags").arg("+faststart");
     if audio.is_some() {
         cmd.arg("-map").arg("0:v:0").arg("-map").arg("1:a:0");
     }
@@ -131,8 +111,6 @@ pub async fn remux(
     }
 }
 
-/// Extract a single frame from a video file at the given timestamp.
-/// Returns PNG bytes. Returns None if ffmpeg is not available or fails.
 pub async fn extract_frame(
     app: Option<&tauri::AppHandle>,
     video: &Path,
@@ -143,9 +121,6 @@ pub async fn extract_frame(
         return None;
     }
 
-    // Pipe PNG to stdout so we don't depend on a writable working directory.
-    // (Previous impl wrote to CWD-relative path which silently failed when
-    // the CWD wasn't writable — leaving the screenshot button blank.)
     let mut cmd = tools::tokio_command(&ff.command);
     cmd.arg("-hide_banner")
         .arg("-loglevel")
@@ -193,9 +168,6 @@ pub async fn extract_frame(
     Some(result.stdout)
 }
 
-/// Extract a single frame from a remote URL (e.g. HLS playlist).
-/// Pipes PNG data to stdout to avoid writing a temp file.
-/// Timeout is 30 s to allow for network fetch + decode.
 pub async fn extract_frame_from_url(
     app: Option<&tauri::AppHandle>,
     url: &str,
@@ -227,7 +199,6 @@ pub async fn extract_frame_from_url(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    // Run with a generous timeout for network HLS.
     let result = match tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output()).await
     {
         Ok(Ok(result)) => result,
@@ -267,7 +238,6 @@ pub async fn extract_frame_from_url(
     Some(result.stdout)
 }
 
-/// 動画の解像度と長さ。`probe_video` が返す。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProbeInfo {
     pub width: u32,
@@ -275,16 +245,11 @@ pub struct ProbeInfo {
     pub duration_sec: f64,
 }
 
-/// `ffmpeg -i` の stderr から解像度と長さを拾う。ffprobe をバンドルしていない
-/// 構成でも ffmpeg 単体で完結させるためのヘルパ。`#[cfg(test)]` から呼べるよう
-/// パース部分は純関数 `parse_probe` に切り出してある。
 pub async fn probe_video(app: Option<&tauri::AppHandle>, video: &Path) -> Option<ProbeInfo> {
     let ff = tools::ffmpeg(app);
     if matches!(ff.source, tools::BinarySource::NotFound) {
         return None;
     }
-    // `-i` だけ渡すと ffmpeg は「出力が無い」と非ゼロ終了するが、stream 情報は
-    // stderr に出力済みなので終了コードは無視してよい。
     let mut cmd = tools::tokio_command(&ff.command);
     cmd.arg("-hide_banner").arg("-i").arg(video);
     let result = cmd.output().await.ok()?;
@@ -292,7 +257,6 @@ pub async fn probe_video(app: Option<&tauri::AppHandle>, video: &Path) -> Option
     parse_probe(&stderr)
 }
 
-/// `ffmpeg -i` の stderr テキストから `(width, height, duration_sec)` を取り出す。
 fn parse_probe(stderr: &str) -> Option<ProbeInfo> {
     let mut dims: Option<(u32, u32)> = None;
     let mut duration: Option<f64> = None;
@@ -319,7 +283,6 @@ fn parse_probe(stderr: &str) -> Option<ProbeInfo> {
     })
 }
 
-/// `HH:MM:SS.cs` 形式を秒に。`N/A` 等は None。
 fn parse_timecode(s: &str) -> Option<f64> {
     let mut parts = s.split(':');
     let h: f64 = parts.next()?.trim().parse().ok()?;
@@ -328,19 +291,15 @@ fn parse_timecode(s: &str) -> Option<f64> {
     Some(h * 3600.0 + m * 60.0 + sec)
 }
 
-/// 行の中から `WIDTHxHEIGHT` (例 `1280x720`) を探す。SAR 等の余計な `x` 区切り
-/// に引っかからないよう、両側が数字で 2 桁以上の最初の組を採用する。
 fn find_dimensions(line: &str) -> Option<(u32, u32)> {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'x' && i > 0 {
-            // 左側の数字列。
             let mut l = i;
             while l > 0 && bytes[l - 1].is_ascii_digit() {
                 l -= 1;
             }
-            // 右側の数字列。
             let mut r = i + 1;
             while r < bytes.len() && bytes[r].is_ascii_digit() {
                 r += 1;
@@ -348,7 +307,6 @@ fn find_dimensions(line: &str) -> Option<(u32, u32)> {
             if l < i && r > i + 1 {
                 let w: u32 = line[l..i].parse().ok()?;
                 let h: u32 = line[i + 1..r].parse().ok()?;
-                // 16x9 のような明らかなアスペクト比表記を除外。
                 if w >= 16 && h >= 16 {
                     return Some((w, h));
                 }
@@ -359,12 +317,6 @@ fn find_dimensions(line: &str) -> Option<(u32, u32)> {
     None
 }
 
-/// ASS 字幕を映像へ焼き込んで `output` を作る。映像は再エンコード (libx264)、
-/// 音声はコピー。`audio` が Some なら別ファイルの音声を多重化する。
-///
-/// `total_duration_sec` は進捗 % 計算の分母。`on_progress` には 0.0〜1.0 が渡る。
-/// `ass_path` はフィルタのファイル名エスケープを避けるため、その親ディレクトリを
-/// ワーキングディレクトリにしてベース名だけをフィルタへ渡す。
 pub async fn burn_in_comments<F>(
     app: Option<&tauri::AppHandle>,
     video: &Path,
@@ -407,7 +359,6 @@ where
     if let Some(a) = audio {
         cmd.arg("-i").arg(a);
     }
-    // [0:v] に ass フィルタを適用してラベル付き出力にする。
     cmd.arg("-filter_complex")
         .arg(format!("[0:v]ass={ass_name}[v]"))
         .arg("-map")
@@ -415,7 +366,6 @@ where
     if audio.is_some() {
         cmd.arg("-map").arg("1:a:0");
     } else {
-        // 元動画に音声があれば拾う。無くてもエラーにしない (`?`)。
         cmd.arg("-map").arg("0:a:0?");
     }
     cmd.arg("-c:v")
@@ -439,7 +389,6 @@ where
         .spawn()
         .map_err(|e| ApiError::Downloader(format!("failed to spawn ffmpeg: {e}")))?;
 
-    // stderr は別タスクで全部吸い出す (失敗時の診断用)。
     let stderr_handle = child.stderr.take().map(|stderr| {
         tokio::spawn(async move {
             let mut buf = String::new();
@@ -478,8 +427,6 @@ where
     }
 }
 
-/// PNG 連番を動画にオーバーレイ焼き込み。
-/// `frames_dir` 内の `%06d.png` を読み取り、アルファチャンネル付きで動画へ合成する。
 #[allow(clippy::too_many_arguments)]
 pub async fn overlay_comment_frames<F>(
     app: Option<&tauri::AppHandle>,
@@ -517,7 +464,6 @@ where
     if let Some(a) = audio {
         cmd.arg("-i").arg(a);
     }
-    // PNG 連番を入力 (アルファチャンネル付き)
     cmd.arg("-framerate")
         .arg(fps.to_string())
         .arg("-i")
@@ -567,7 +513,6 @@ where
         })
     };
 
-    // 進捗解析 (burn_in_comments と同じ)
     if let Some(stdout) = child.stdout.take() {
         use tokio::io::{AsyncBufReadExt, BufReader};
         let mut lines = BufReader::new(stdout).lines();
@@ -609,15 +554,12 @@ where
     }
 }
 
-/// `-progress pipe:1` の 1 行から経過秒を取り出す。`out_time_us`
-/// (マイクロ秒) を優先し、無ければ `out_time=HH:MM:SS.us` を見る。
 fn parse_progress_line(line: &str) -> Option<f64> {
     let line = line.trim();
     if let Some(v) = line.strip_prefix("out_time_us=") {
         return v.trim().parse::<f64>().ok().map(|us| us / 1_000_000.0);
     }
     if let Some(v) = line.strip_prefix("out_time_ms=") {
-        // 仕様上は ms 名だが実体はマイクロ秒の ffmpeg ビルドが多い。
         return v.trim().parse::<f64>().ok().map(|us| us / 1_000_000.0);
     }
     if let Some(v) = line.strip_prefix("out_time=") {
@@ -667,7 +609,6 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'video.mp4':
 
     #[test]
     fn dimensions_ignores_aspect_ratio() {
-        // DAR 16:9 の "16x9" ではなく実解像度を拾う。
         let line = "Video: h264, yuv420p, 1920x1080 [SAR 1:1 DAR 16x9], 30 fps";
         assert_eq!(find_dimensions(line), Some((1920, 1080)));
     }

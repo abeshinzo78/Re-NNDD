@@ -1,27 +1,3 @@
-//! 映像 fMP4 + 音声 fMP4 → 単一 fMP4 への合成。
-//!
-//! niconico Domand の CMAF は次の構成:
-//! - 映像 / 音声で別 m3u8 → 別 init segment + 別 media segments
-//! - 各 init segment は `ftyp` + `moov` (1 track のみ)
-//! - 各 media segment は `[styp]? + moof + mdat`
-//! - tfhd は `default-base-is-moof` フラグを立てている前提（CMAF spec MUST）。
-//!   なので moof+mdat ペアをファイル内のどこに置いても trun.data_offset は
-//!   moof 起点のままで正しいまま使える。
-//!
-//! 合成手順:
-//! 1. 映像の `ftyp` をそのまま採用
-//! 2. 新しい `moov` を構築:
-//!    - 映像の `mvhd` を採用（`next_track_ID = 3` に書き換え）
-//!    - `trak` × 2: 映像 (track_id=1) + 音声 (track_id=2 へリナンバ)
-//!    - `mvex.trex` × 2: 同様に track_id を 1, 2 に揃える
-//! 3. 出力に書き出す:
-//!    - 新 `ftyp`
-//!    - 新 `moov`
-//!    - 映像ファイル内の `moof+mdat` (`styp` 等もそのまま)
-//!    - 音声ファイル内の `moof+mdat` (`tfhd.track_id = 2` に書き換え)
-//!
-//! 結果は 1 ファイル fragmented MP4 で、HTML5 `<video>` / VLC / mpv で再生可能。
-
 use std::path::Path;
 
 use crate::error::ApiError;
@@ -33,7 +9,6 @@ use super::mp4box::{
 const VIDEO_TRACK_ID: u32 = 1;
 const AUDIO_TRACK_ID: u32 = 2;
 
-/// メイン entry point: 映像 / 音声 fMP4 を読んで `output_path` に合成出力。
 pub fn mux_video_and_audio(
     video_path: &Path,
     audio_path: &Path,
@@ -49,7 +24,6 @@ pub fn mux_video_and_audio(
     Ok(combined.len() as u64)
 }
 
-/// テスト/in-memory 用: バイト列入力 → バイト列出力。
 pub fn mux_bytes(video_bytes: &[u8], audio_bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
     let video_top = iter_boxes(video_bytes)?;
     let audio_top = iter_boxes(audio_bytes)?;
@@ -67,20 +41,16 @@ pub fn mux_bytes(video_bytes: &[u8], audio_bytes: &[u8]) -> Result<Vec<u8>, ApiE
     write_box(&mut out, b"ftyp", video_ftyp.payload);
     write_box(&mut out, b"moov", &combined_moov);
 
-    // 映像側の moof+mdat / styp 等はそのままコピー
     for b in &video_top {
         match &b.box_type {
             b"ftyp" | b"moov" | b"sidx" => continue,
             b"moof" => {
-                // 念のため track_id を 1 へ揃える（既に 1 のはずだが、別 ID で
-                // 出てくる Domand バリエーションへの保険）
                 let rewritten = rewrite_track_id_in_moof(b.payload, VIDEO_TRACK_ID)?;
                 write_box(&mut out, b"moof", &rewritten);
             }
             _ => write_box(&mut out, &b.box_type, b.payload),
         }
     }
-    // 音声側: moof の tfhd.track_id を 2 に書き換えてコピー
     for b in &audio_top {
         match &b.box_type {
             b"ftyp" | b"moov" | b"sidx" => continue,
@@ -114,12 +84,10 @@ fn build_combined_moov(video_moov: &[u8], audio_moov: &[u8]) -> Result<Vec<u8>, 
         .ok_or_else(|| ApiError::ResponseShape("audio moov missing trak".into()))?;
     let audio_trak_renum = rewrite_track_id_in_trak(audio_trak.payload, AUDIO_TRACK_ID)?;
 
-    // mvex 統合
     let mvex_payload = {
         let video_mvex = find_child(video_moov, b"mvex");
         let audio_mvex = find_child(audio_moov, b"mvex");
         let mut children: Vec<([u8; 4], Vec<u8>)> = Vec::new();
-        // 1 つ目の mvex の mehd / その他の non-trex 子はそのまま採用
         if let Some(vmvex) = video_mvex {
             for child in iter_children(vmvex.payload)? {
                 if &child.box_type == b"trex" {
@@ -136,7 +104,6 @@ fn build_combined_moov(video_moov: &[u8], audio_moov: &[u8]) -> Result<Vec<u8>, 
                     let renum = rewrite_track_id_in_trex(child.payload, AUDIO_TRACK_ID)?;
                     children.push((*b"trex", renum));
                 }
-                // 音声側の mehd は重複なので捨てる
             }
         }
         let refs: Vec<(&[u8; 4], &[u8])> =
@@ -153,10 +120,6 @@ fn build_combined_moov(video_moov: &[u8], audio_moov: &[u8]) -> Result<Vec<u8>, 
     Ok(write_container_payload(&moov_children))
 }
 
-/// container box `payload` の子 box 群のうち、`target` 型のものだけを
-/// `transform` で書き換え、他はそのままコピーして新しい container payload を
-/// 返す共通ヘルパ。`trak → tkhd`, `moof → traf`, `traf → tfhd` の 3 か所で
-/// 同じパターンを使う。
 fn rewrite_child(
     payload: &[u8],
     target: &[u8; 4],
@@ -177,7 +140,6 @@ fn rewrite_child(
     Ok(write_container_payload(&refs))
 }
 
-/// trak payload 内の tkhd を見つけて `track_ID` を書き換える。
 fn rewrite_track_id_in_trak(trak_payload: &[u8], new_id: u32) -> Result<Vec<u8>, ApiError> {
     rewrite_child(trak_payload, b"tkhd", |p| rewrite_tkhd_track_id(p, new_id))
 }
@@ -190,10 +152,6 @@ fn rewrite_tkhd_track_id(tkhd_payload: &[u8], new_id: u32) -> Result<Vec<u8>, Ap
         )));
     }
     let version = tkhd_payload[0];
-    // payload 構造:
-    //   [version: 1][flags: 3]
-    //   v0: [creation 4][modification 4][track_ID 4]...
-    //   v1: [creation 8][modification 8][track_ID 4]...
     let track_id_offset = match version {
         0 => 4 + 4 + 4,
         1 => 4 + 8 + 8,
@@ -213,8 +171,6 @@ fn rewrite_tkhd_track_id(tkhd_payload: &[u8], new_id: u32) -> Result<Vec<u8>, Ap
     Ok(out)
 }
 
-/// `[version:1][flags:3][track_ID:4]...` 形式の box payload (trex / tfhd) で
-/// track_ID 部分 (オフセット 4..8) を `new_id` に書き換えたコピーを返す。
 fn replace_track_id_after_full_box_header(
     box_label: &str,
     payload: &[u8],
@@ -238,14 +194,12 @@ fn update_mvhd_next_track_id(mvhd_payload: &[u8], next_id: u32) -> Result<Vec<u8
     if mvhd_payload.len() < 4 {
         return Err(ApiError::ResponseShape("mvhd payload too short".into()));
     }
-    // next_track_ID は payload の最後の 4 byte。
     let mut out = mvhd_payload.to_vec();
     let n = out.len();
     out[n - 4..].copy_from_slice(&next_id.to_be_bytes());
     Ok(out)
 }
 
-/// moof payload 内の各 traf -> tfhd の `track_ID` を書き換える。
 fn rewrite_track_id_in_moof(moof_payload: &[u8], new_id: u32) -> Result<Vec<u8>, ApiError> {
     rewrite_child(moof_payload, b"traf", |p| {
         rewrite_track_id_in_traf(p, new_id)
@@ -280,48 +234,45 @@ mod tests {
         b(t, &payload)
     }
 
-    /// version=0 の最小 tkhd を作る。track_id を含む。
     fn fake_tkhd(track_id: u32) -> Vec<u8> {
         let mut payload = Vec::new();
-        payload.push(0); // version
-        payload.extend_from_slice(&[0, 0, 0]); // flags
-        payload.extend_from_slice(&0u32.to_be_bytes()); // creation
-        payload.extend_from_slice(&0u32.to_be_bytes()); // modification
-        payload.extend_from_slice(&track_id.to_be_bytes()); // track_ID
-        payload.extend_from_slice(&[0u8; 4]); // reserved
-        payload.extend_from_slice(&100u32.to_be_bytes()); // duration
-                                                          // pad to typical tkhd size
+        payload.push(0);
+        payload.extend_from_slice(&[0, 0, 0]);
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        payload.extend_from_slice(&track_id.to_be_bytes());
+        payload.extend_from_slice(&[0u8; 4]);
+        payload.extend_from_slice(&100u32.to_be_bytes());
         payload.extend_from_slice(&[0u8; 60]);
         b(b"tkhd", &payload)
     }
 
     fn fake_mvhd() -> Vec<u8> {
         let mut payload = Vec::new();
-        payload.push(0); // version
-        payload.extend_from_slice(&[0, 0, 0]); // flags
-                                               // dummy fields total 96 bytes, then next_track_ID at the very end
+        payload.push(0);
+        payload.extend_from_slice(&[0, 0, 0]);
         payload.extend_from_slice(&[0u8; 96]);
-        payload.extend_from_slice(&999u32.to_be_bytes()); // next_track_ID
+        payload.extend_from_slice(&999u32.to_be_bytes());
         b(b"mvhd", &payload)
     }
 
     fn fake_trex(track_id: u32) -> Vec<u8> {
         let mut payload = Vec::new();
-        payload.push(0); // version
-        payload.extend_from_slice(&[0, 0, 0]); // flags
-        payload.extend_from_slice(&track_id.to_be_bytes()); // track_ID
-        payload.extend_from_slice(&1u32.to_be_bytes()); // default_sample_description_index
-        payload.extend_from_slice(&0u32.to_be_bytes()); // default_sample_duration
-        payload.extend_from_slice(&0u32.to_be_bytes()); // default_sample_size
-        payload.extend_from_slice(&0u32.to_be_bytes()); // default_sample_flags
+        payload.push(0);
+        payload.extend_from_slice(&[0, 0, 0]);
+        payload.extend_from_slice(&track_id.to_be_bytes());
+        payload.extend_from_slice(&1u32.to_be_bytes());
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        payload.extend_from_slice(&0u32.to_be_bytes());
         b(b"trex", &payload)
     }
 
     fn fake_tfhd(track_id: u32) -> Vec<u8> {
         let mut payload = Vec::new();
-        payload.push(0); // version
-        payload.extend_from_slice(&[0, 0, 0]); // flags
-        payload.extend_from_slice(&track_id.to_be_bytes()); // track_ID
+        payload.push(0);
+        payload.extend_from_slice(&[0, 0, 0]);
+        payload.extend_from_slice(&track_id.to_be_bytes());
         b(b"tfhd", &payload)
     }
 
@@ -348,9 +299,7 @@ mod tests {
         let tfhd = fake_tfhd(track_id);
         let traf = container(b"traf", vec![tfhd]);
         let moof_payload = {
-            // mfhd + traf
             let mut p = Vec::new();
-            // mfhd: [v 1][flags 3][seq 4]
             let mut mfhd_payload = Vec::new();
             mfhd_payload.push(0);
             mfhd_payload.extend_from_slice(&[0, 0, 0]);
@@ -379,55 +328,46 @@ mod tests {
         let combined = mux_bytes(&video, &audio).unwrap();
         let top = ib(&combined).unwrap();
 
-        // ftyp と moov があり、その後に moof+mdat が並ぶ
         assert_eq!(&top[0].box_type, b"ftyp");
         assert_eq!(&top[1].box_type, b"moov");
 
-        // moov に trak が 2 つ、mvex.trex が 2 つ
         let moov = top[1];
         let traks = fcs(moov.payload, b"trak");
         assert_eq!(traks.len(), 2);
 
-        // 1 つ目の trak の tkhd track_id == 1, 2 つ目 == 2
         let video_trak_tkhd = fc(traks[0].payload, b"tkhd").unwrap();
         assert_eq!(read_tkhd_track_id(video_trak_tkhd.payload), 1);
         let audio_trak_tkhd = fc(traks[1].payload, b"tkhd").unwrap();
         assert_eq!(read_tkhd_track_id(audio_trak_tkhd.payload), 2);
 
-        // mvex の trex 2 つ
         let mvex = fc(moov.payload, b"mvex").unwrap();
         let trexes = fcs(mvex.payload, b"trex");
         assert_eq!(trexes.len(), 2);
         assert_eq!(read_trex_track_id(trexes[0].payload), 1);
         assert_eq!(read_trex_track_id(trexes[1].payload), 2);
 
-        // mvhd.next_track_ID が 3 に更新されている
         let mvhd = fc(moov.payload, b"mvhd").unwrap();
         let n = mvhd.payload.len();
         let next = u32::from_be_bytes(mvhd.payload[n - 4..n].try_into().unwrap());
         assert_eq!(next, 3);
 
-        // moof+mdat: video×2 + audio×1 = 3 ペア
         let moofs: Vec<_> = top.iter().filter(|b| &b.box_type == b"moof").collect();
         let mdats: Vec<_> = top.iter().filter(|b| &b.box_type == b"mdat").collect();
         assert_eq!(moofs.len(), 3);
         assert_eq!(mdats.len(), 3);
 
-        // 最後の moof は audio 側 → tfhd.track_id == 2
         let last_moof = moofs.last().unwrap();
         let traf = fc(last_moof.payload, b"traf").unwrap();
         let tfhd = fc(traf.payload, b"tfhd").unwrap();
         let tid = u32::from_be_bytes(tfhd.payload[4..8].try_into().unwrap());
         assert_eq!(tid, 2);
 
-        // mdat のバイトパターンも見ておく: video 0xAA, 0xAB, audio 0x55 の順
         assert_eq!(mdats[0].payload[0], 0xAA);
         assert_eq!(mdats[1].payload[0], 0xAB);
         assert_eq!(mdats[2].payload[0], 0x55);
     }
 
     fn read_tkhd_track_id(payload: &[u8]) -> u32 {
-        // version=0 前提
         u32::from_be_bytes(payload[12..16].try_into().unwrap())
     }
     fn read_trex_track_id(payload: &[u8]) -> u32 {

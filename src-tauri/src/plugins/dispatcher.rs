@@ -1,13 +1,3 @@
-//! プラグインがフロントから `plugin_invoke(action, payload)` で呼び出せる
-//! 限定 API のディスパッチャ。
-//!
-//! 設計原則:
-//! - 全パスは `Result<Value, DispatchError>` を返し panic しない
-//! - action に対する required permission を **明示マップ** で管理する
-//!   (prefix split による誤判定を避ける)
-//! - `permissions[]` に含まれない action は permission denied
-//! - `settings.get/set` は key 先頭が `plugin:<id>:` でない場合も拒否
-
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,8 +34,6 @@ impl DispatchError {
     }
 }
 
-/// `action` に対して必要な permission 名を返す。
-/// `None` の場合は未知の action で、無条件に拒否する。
 fn required_permission(action: &str) -> Option<&'static str> {
     match action {
         "net.fetch" => Some("net.fetch"),
@@ -97,8 +85,6 @@ pub async fn dispatch(
     }
 }
 
-// ------------------ net.fetch ------------------
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NetFetchReq {
@@ -117,7 +103,6 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
             action: "net.fetch".into(),
             message: e.to_string(),
         })?;
-    // ----- URL/host バリデーション (SSRF 防御) -----
     let parsed = url::Url::parse(&req.url).map_err(|e| DispatchError::InvalidPayload {
         action: "net.fetch".into(),
         message: format!("url parse: {e}"),
@@ -140,8 +125,6 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
             message: format!("host blocked by SSRF guard ({reason})"),
         });
     }
-    // ----- DNS を事前解決し、解決後の IP を再検証 (Codex #5 P1: host が
-    //   public 名でも DNS で 127.0.0.1 を返すような rebinding 攻撃を遮断) -----
     let port = parsed.port_or_known_default().unwrap_or(443);
     let lookup_target = format!("{host}:{port}");
     let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host(&lookup_target)
@@ -172,8 +155,6 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
         "PATCH" => reqwest::Method::PATCH,
         "DELETE" => reqwest::Method::DELETE,
         "HEAD" => reqwest::Method::HEAD,
-        // OPTIONS / CONNECT / TRACE は SSRF/CSRF 観点で意図的に拒否。
-        // 一般的な REST 用途 (GET/POST/PUT/PATCH/DELETE/HEAD) はカバーする。
         other => {
             return Err(DispatchError::InvalidPayload {
                 action: "net.fetch".into(),
@@ -181,16 +162,11 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
             })
         }
     };
-    // ----- reqwest クライアント (timeout + redirect なし + UA 固定 + 事前解決 IP 固定) -----
     let mut client_builder = reqwest::Client::builder()
         .user_agent("Re-NNDD-plugin/0.1")
         .timeout(NET_FETCH_TIMEOUT)
         .connect_timeout(NET_FETCH_CONNECT_TIMEOUT)
-        // redirect を自動追従させると次ホップで SSRF ガードを迂回されるため
-        // 拒否。プラグインが必要なら 3xx を見て手動で再 fetch する設計。
         .redirect(reqwest::redirect::Policy::none());
-    // 事前解決した IP を pin し、reqwest が再 DNS を引かないようにする
-    // (DNS rebinding window をさらに狭める; Codex #5 P1)。
     for addr in &resolved {
         client_builder = client_builder.resolve(host, *addr);
     }
@@ -198,7 +174,6 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
         .build()
         .map_err(|e| DispatchError::Upstream(format!("reqwest build: {e}")))?;
     let mut builder = client.request(method, parsed.as_str());
-    // ----- ヘッダはホワイトリスト方式で受け付ける -----
     if let Some(h) = req.headers {
         for (k, v) in h {
             if !is_safe_request_header(&k) {
@@ -224,7 +199,6 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
             headers.insert(k.as_str().to_string(), Value::String(s.to_string()));
         }
     }
-    // ----- body は chunked で読みつつ累積サイズを上限でガード -----
     let mut resp = resp;
     let mut acc: Vec<u8> = Vec::new();
     loop {
@@ -250,22 +224,12 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
     }))
 }
 
-// ----- net.fetch ガード ヘルパ -----
-
 const NET_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 const NET_FETCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// レスポンス body の累積サイズ上限 (10 MiB)。これを超えた時点で stream を
-/// 打ち切る。zip インストーラの 50/200 MiB に比して厳しめなのは、メモリ
-/// 上にまるごと base64 化して返すための保守的な値。
 const NET_FETCH_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
-/// host が SSRF 危険レンジに該当するなら拒否理由を返す。`None` 通過。
-/// IP literal だけでなく文字列 "localhost" 等もここで弾く。
-/// 注: DNS 解決後に private IP に着地するケース (DNS rebinding) は
-/// reqwest 内部の解決を取れないため完全には防げない — best-effort。
 fn host_is_disallowed(host: &str) -> Option<&'static str> {
     let lowered = host.to_ascii_lowercase();
-    // 名前ベース blocklist
     let blocked_names = ["localhost"];
     if blocked_names.iter().any(|b| &lowered == b) {
         return Some("localhost literal");
@@ -273,8 +237,6 @@ fn host_is_disallowed(host: &str) -> Option<&'static str> {
     if lowered.ends_with(".localhost") || lowered.ends_with(".local") {
         return Some("local TLD");
     }
-    // IP literal の解析: URL ホストは IPv6 だと `[::1]` 表記。url crate は
-    // 既に `[]` を剥がした文字列で host_str を返してくれる。
     if let Ok(ip) = lowered.parse::<IpAddr>() {
         if ip_is_private(ip) {
             return Some("private/loopback IP");
@@ -286,29 +248,27 @@ fn host_is_disallowed(host: &str) -> Option<&'static str> {
 fn ip_is_private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            // is_global は unstable なので手書きで判定する。
-            v4.is_loopback()       // 127.0.0.0/8
-                || v4.is_private()     // 10/8, 172.16/12, 192.168/16
-                || v4.is_link_local()  // 169.254/16
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
                 || v4.is_broadcast()
-                || v4.is_unspecified() // 0.0.0.0
+                || v4.is_unspecified()
                 || v4.is_documentation()
-                || v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 0x40 // 100.64/10 (CGNAT)
+                || v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 0x40
         }
         IpAddr::V6(v6) => {
-            // 主要な private/loopback レンジを手書きで判定
-            v6.is_loopback()     // ::1
-                || v6.is_unspecified() // ::
-                || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 (ULA)
-                || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 (link-local)
-                // IPv4-mapped IPv6 (::ffff:0:0/96) を IPv4 として解析し直す
-                || v6.to_ipv4_mapped().map(|v4| ip_is_private(IpAddr::V4(v4))).unwrap_or(false)
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| ip_is_private(IpAddr::V4(v4)))
+                    .unwrap_or(false)
         }
     }
 }
 
-/// プラグインが指定可能なリクエストヘッダのホワイトリスト。
-/// 値による spoofing リスクのある framing / 認証系は弾く。
 fn is_safe_request_header(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
@@ -326,8 +286,6 @@ fn is_safe_request_header(name: &str) -> bool {
             | "referer"
     )
 }
-
-// ------------------ library.list ------------------
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -349,9 +307,6 @@ async fn handle_library_list(
         })?
     };
     let limit = req.limit.unwrap_or(50).clamp(1, 200) as u32;
-    // offset は i64 → u32。`as u32` だけだと巨大値で wrap-around するので
-    // 範囲を u32::MAX に clamp してから cast (lower-severity だが
-    // pagination 無限ループ防止)。
     let offset = req.offset.unwrap_or(0).clamp(0, u32::MAX as i64) as u32;
     let q = LibraryQuery {
         q: None,
@@ -364,7 +319,6 @@ async fn handle_library_list(
         resolution: None,
         is_short: None,
         sort_by: Some("downloaded_at".into()),
-        // downloaded_at 固定なのでランダム順の種は使わない。
         random_seed: None,
         sort_order: Some("desc".into()),
         offset: Some(offset),
@@ -398,8 +352,6 @@ async fn handle_library_list(
     }))
 }
 
-// ------------------ settings.get / settings.set ------------------
-
 #[derive(Deserialize)]
 struct SettingsGetReq {
     key: String,
@@ -411,11 +363,6 @@ struct SettingsSetReq {
     value: String,
 }
 
-/// プラグイン固有 settings キーの prefix。
-/// 区切りを `:` にすることで、plugin_id 自体に `.` が含まれていても
-/// 「他プラグインの prefix の dot-prefix になる」攻撃を防ぐ。plugin_id の
-/// charset は `[a-z0-9._-]` なので `:` は確実に分離記号として効く
-/// (PR レビュー: r3297346764 の cross-plugin access 問題)。
 fn plugin_settings_prefix(plugin_id: &str) -> String {
     format!("plugin:{plugin_id}:")
 }
@@ -469,16 +416,12 @@ async fn handle_settings_set(
     Ok(Value::Null)
 }
 
-// ------------------ library.get / library.search / library.stats ------------------
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LibraryGetReq {
     video_id: String,
 }
 
-/// ニコニコの動画 ID 互換: 英数 + `.` `_` `-`、1..=64 文字。
-/// SQL inject 余地を残さない (library.list と同じ閉じた charset)。
 fn validate_video_id(s: &str) -> Result<(), DispatchError> {
     if s.is_empty() || s.len() > 64 {
         return Err(DispatchError::InvalidPayload {
@@ -508,11 +451,6 @@ async fn handle_library_get(
             message: e.to_string(),
         })?;
     validate_video_id(&req.video_id)?;
-    // PK 直接 lookup。以前は LibraryQuery の `q` (title/tag/comments FTS) で
-    // 検索していたが、`q` は ID にはマッチしないので、ID が title 等に
-    // 含まれない動画では存在しても null を返してしまう契約違反があった
-    // (Codex review r3298977860)。専用の `get_video_by_id` を query.rs に
-    // 追加して使う。
     let conn = library.lock().await;
     let v = lib_query::get_video_by_id(&conn, &req.video_id)
         .map_err(|e| DispatchError::Upstream(e.to_string()))?;
@@ -535,7 +473,6 @@ async fn handle_library_get(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LibrarySearchReq {
-    /// 部分一致クエリ。title / tag の FTS が走る。
     #[serde(default)]
     q: Option<String>,
     #[serde(default)]
@@ -568,7 +505,6 @@ async fn handle_library_search(
     };
     let limit = req.limit.unwrap_or(50).clamp(1, 200) as u32;
     let offset = req.offset.unwrap_or(0).clamp(0, u32::MAX as i64) as u32;
-    // tag の AND 結合は library.list と同じく LibraryQuery.tags を使う。
     let q = LibraryQuery {
         q: req.q,
         tags: req.tags,
@@ -580,7 +516,6 @@ async fn handle_library_search(
         resolution: None,
         is_short: None,
         sort_by: Some("downloaded_at".into()),
-        // downloaded_at 固定なのでランダム順の種は使わない。
         random_seed: None,
         sort_order: Some("desc".into()),
         offset: Some(offset),
@@ -617,9 +552,6 @@ async fn handle_library_search(
 async fn handle_library_stats(library: &Arc<LibraryHandle>) -> Result<Value, DispatchError> {
     let conn = library.lock().await;
     let stats = lib_query::get_stats(&conn).map_err(|e| DispatchError::Upstream(e.to_string()))?;
-    // 軽量集計のみ exposeする。top_tags / resolution_distribution は plugin に
-    // 渡しても情報過多なので、本数・時間・コメ数・投稿者数だけに絞る。
-    // (詳細が要るプラグインは library.search でフィルタすれば足りる。)
     Ok(json!({
         "totalVideos": stats.total_videos,
         "totalDurationSec": stats.total_duration_sec,
@@ -629,20 +561,14 @@ async fn handle_library_stats(library: &Arc<LibraryHandle>) -> Result<Value, Dis
     }))
 }
 
-// ------------------ player.command ------------------
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlayerCommandReq {
-    /// 'play' | 'pause' | 'toggle' | 'seek' | 'setRate' | 'setVolume' | 'toggleMute'
     kind: String,
-    /// seek の場合は target seconds、setRate/setVolume の場合は target value
     #[serde(default)]
     value: Option<f64>,
 }
 
-/// `PlayerCommandReq` の中身を検証する純粋関数。テストから直接呼べるよう
-/// `handle_player_command` から切り出してある。
 fn validate_player_command(req: &PlayerCommandReq) -> Result<(), DispatchError> {
     let known = matches!(
         req.kind.as_str(),
@@ -654,7 +580,6 @@ fn validate_player_command(req: &PlayerCommandReq) -> Result<(), DispatchError> 
             message: format!("unknown kind: {}", req.kind),
         });
     }
-    // 数値が要る kind は value を要求し、不要な kind は無視する。
     let needs_value = matches!(req.kind.as_str(), "seek" | "setRate" | "setVolume");
     if needs_value && req.value.is_none() {
         return Err(DispatchError::InvalidPayload {
@@ -673,8 +598,6 @@ fn validate_player_command(req: &PlayerCommandReq) -> Result<(), DispatchError> 
     Ok(())
 }
 
-/// プラグインからの player 操作要求を Rust→Frontend イベントとして配信する。
-/// Player.svelte が `plugin:player:control` を listen して実操作する。
 fn handle_player_command(
     app: &AppHandle,
     plugin_id: &str,
@@ -686,9 +609,6 @@ fn handle_player_command(
             message: e.to_string(),
         })?;
     validate_player_command(&req)?;
-    // フロント側プラグインイベントバスに `plugin:player:control` として配信。
-    // notify.toast と同様、共通の `nndd:plugin:event` envelope 経由で送る
-    // (専用チャンネル名を使うと host.ts が listen 対象外になる)。
     crate::plugins::emit_event(
         app,
         "plugin:player:control",
@@ -700,8 +620,6 @@ fn handle_player_command(
     );
     Ok(Value::Null)
 }
-
-// ------------------ notify.toast ------------------
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -722,9 +640,6 @@ fn handle_notify_toast(
             message: e.to_string(),
         })?;
     let kind = req.kind.unwrap_or_else(|| "info".to_string());
-    // ホストの host.ts は `nndd:plugin:event` を 1 本だけ listen している。
-    // ここで独立チャンネル名を使うとフロントに届かない (Codex review #5) ため、
-    // 共通の emit_event ヘルパ経由で `notify:toast` イベントとして配信する。
     crate::plugins::emit_event(
         app,
         "notify:toast",
@@ -740,9 +655,6 @@ fn handle_notify_toast(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    //! 個別 handler の検査のみ。`dispatch()` 全体は `AppHandle` を要するため
-    //! Tauri 統合テストに任せる。permission チェックと InvalidPayload 系は
-    //! ここで十分カバーできる。
     use super::*;
 
     fn mk_library() -> Arc<LibraryHandle> {
@@ -828,9 +740,6 @@ mod tests {
 
     #[tokio::test]
     async fn settings_dot_prefix_cross_plugin_access_blocked() {
-        // plugin id "a" が plugin id "a.b" のキー "plugin:a.b:secret" を
-        // 触れないことを確認 (Codex #1: dot-prefix で他プラグインの空間に
-        // 侵入できる問題の回帰防止)。
         let library = mk_library();
         let err = handle_settings_get(&library, "a", json!({"key": "plugin:a.b:secret"}))
             .await
@@ -859,7 +768,6 @@ mod tests {
         assert!(host_is_disallowed("localhost").is_some());
         assert!(host_is_disallowed("foo.localhost").is_some());
         assert!(host_is_disallowed("bar.local").is_some());
-        // 通常の public host は通る
         assert!(host_is_disallowed("api.example.com").is_none());
         assert!(host_is_disallowed("8.8.8.8").is_none());
     }
@@ -871,9 +779,7 @@ mod tests {
         assert!(host_is_disallowed("fc00::1").is_some());
         assert!(host_is_disallowed("fd00::1").is_some());
         assert!(host_is_disallowed("fe80::1").is_some());
-        // IPv4-mapped private は IPv4 として再検査されて弾かれる
         assert!(host_is_disallowed("::ffff:127.0.0.1").is_some());
-        // 通常の IPv6 (Google DNS) は通る
         assert!(host_is_disallowed("2001:4860:4860::8888").is_none());
     }
 
@@ -882,7 +788,6 @@ mod tests {
         assert!(is_safe_request_header("Accept"));
         assert!(is_safe_request_header("content-type"));
         assert!(is_safe_request_header("User-Agent"));
-        // 認証 / framing は拒否
         assert!(!is_safe_request_header("Host"));
         assert!(!is_safe_request_header("Authorization"));
         assert!(!is_safe_request_header("Cookie"));
@@ -895,7 +800,6 @@ mod tests {
         let err = handle_net_fetch(json!({"url": "https://127.0.0.1/"}))
             .await
             .unwrap_err();
-        // 期待: InvalidPayload(message に SSRF guard 関連の語)
         let matched = matches!(
             &err,
             DispatchError::InvalidPayload { message, .. }
@@ -914,7 +818,6 @@ mod tests {
 
     #[tokio::test]
     async fn net_fetch_rejects_unknown_method() {
-        // OPTIONS / TRACE / CONNECT は CSRF/SSRF 観点で意図的に拒否。
         let err = handle_net_fetch(json!({"url": "https://example.com", "method": "OPTIONS"}))
             .await
             .unwrap_err();
@@ -923,13 +826,11 @@ mod tests {
 
     #[test]
     fn validate_video_id_charset() {
-        // ニコニコ動画 ID 互換の charset (英数 + . _ -) 範囲のみ通る。
         assert!(validate_video_id("sm12345").is_ok());
         assert!(validate_video_id("so-1.2_3").is_ok());
-        // 異常系
         assert!(validate_video_id("").is_err());
         assert!(validate_video_id(&"x".repeat(65)).is_err());
-        assert!(validate_video_id("sm 12345").is_err()); // 空白
+        assert!(validate_video_id("sm 12345").is_err());
         assert!(validate_video_id("../etc/passwd").is_err());
         assert!(validate_video_id("sm12345'OR1=1").is_err());
         assert!(validate_video_id("日本語").is_err());

@@ -42,9 +42,6 @@
     response && displayed ? response.data.length - displayed.data.length : 0,
   );
 
-  // Restore prior search if returning from a video detail page.
-  // URL params (?q=&targets=&autorun=1) take precedence — that's how tag
-  // clicks navigate here.
   onMount(async () => {
     ngRules = listNgRules();
     ngUnsub = subscribeNgRules(() => (ngRules = listNgRules()));
@@ -78,7 +75,6 @@
     lastQuery = prev.lastQuery;
     await tick();
     if (prev.scrollY) {
-      // The content scroller is the <main> element in the layout.
       const main = document.querySelector('main.content') as HTMLElement | null;
       if (main) main.scrollTop = prev.scrollY;
       else window.scrollTo(0, prev.scrollY);
@@ -87,8 +83,6 @@
 
   onDestroy(() => ngUnsub?.());
 
-  // ---- 検索キーワードのサジェスト (オプション機能) ----
-  // 入力が止まってから問い合わせ、古い応答は捨てる。候補は <datalist> で出す。
   const SUGGEST_DELAY_MS = 250;
   let suggestEnabled = $derived(getBool('search.suggest_enabled'));
   let suggestions = $state<string[]>([]);
@@ -148,17 +142,10 @@
     const next = new SvelteSet(targets);
     if (next.has(t)) next.delete(t);
     else next.add(t);
-    if (next.size === 0) next.add(t); // keep at least one
+    if (next.size === 0) next.add(t);
     targets = next;
   }
 
-  /** Map the UI sort to the API sort.
-   *
-   * Snapshot Search has no native popularity sort, so for 「人気が高い順」 we
-   * fetch by `viewCounter desc` with an expanded limit and re-rank client-side
-   * (see {@link sortByPopularity}). nvapi *does* have a native popularity sort
-   * (`hot`), so there we omit the sort and let the backend map it — no
-   * client-side re-rank. */
   function toApiSort(): { field: SearchField; direction: 'asc' | 'desc' } | undefined {
     if (sortField === 'popularity') {
       if (engine === 'nvapi') return undefined;
@@ -173,8 +160,6 @@
     pending = true;
     error = null;
     try {
-      // Only the snapshot popularity path needs the over-fetch + client
-      // re-rank; nvapi popularity uses the server's native `hot` ordering.
       const popularityRerank = sortField === 'popularity' && engine !== 'nvapi';
       const apiLimit = popularityRerank ? Math.min(limit * 3, 100) : limit;
       const apiResp = await searchVideosOnline(

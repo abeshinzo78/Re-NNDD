@@ -1,15 +1,3 @@
-/**
- * Local mylist store — persisted in localStorage.
- *
- * MVP: backend DB is not yet wired up, so mylists live entirely in the
- * browser. The shape mirrors what the SQLite `playlists` / `playlist_items`
- * tables will hold, so a future migration to Tauri-backed storage stays
- * mechanical.
- *
- * The built-in mylist with id `"saved"` doubles as the bookmark / "保存"
- * surface until the HLS downloader (Phase 1.2) lands.
- */
-
 import { writeJsonSafe } from './localStorageJson';
 import { createPersistedCollection } from './persistedStore';
 
@@ -55,7 +43,6 @@ function reviveMylists(parsed: unknown): Mylist[] {
   if (!list.some((m) => m.id === SAVED_ID)) {
     list.unshift(defaultMylists()[0]);
   }
-  // 旧名「保存済み」を「マイリスト」へマイグレート
   let migrated = false;
   for (const m of list) {
     if (m.id === SAVED_ID && m.builtin && m.name === '保存済み') {

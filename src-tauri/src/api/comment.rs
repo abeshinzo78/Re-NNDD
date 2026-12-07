@@ -1,12 +1,3 @@
-//! Niconico nv-comment threads API client.
-//!
-//! Endpoint: `POST {server}/v1/threads`
-//! Reference: `abeshinzo78/NicoCommentDL` `niconico.js::fetchComments`.
-//!
-//! Returns a flat `Vec<Comment>` aggregated from all threads (owner / main /
-//! easy fork). The `is_owner` flag is set when the thread fork is `"owner"`,
-//! matching the legacy XML semantics that NNDD users expect.
-
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -25,12 +16,8 @@ const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 再生画面向け: 429 / 5xx は短く 2 回だけ待ってやり直す。利用者が待っている
-/// ので長くは粘らない。
 const INTERACTIVE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 
-/// ダウンロード・コメント再取得向け: 429 は数分で解ける (NNDD-RE / niconicojs の
-/// 実測) ので、空のまま保存してしまわないよう長めに待つ。
 const PATIENT_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(5),
     Duration::from_secs(20),
@@ -38,7 +25,6 @@ const PATIENT_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(90),
 ];
 
-/// やり直す価値のある失敗か (混雑・一時的なサーバー障害・通信断)。
 fn is_transient(error: &ApiError) -> bool {
     match error {
         ApiError::RateLimited => true,
@@ -51,20 +37,15 @@ fn is_transient(error: &ApiError) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
-    /// Stable id from the server (e.g. `"abc-123"`).
     pub id: String,
     pub no: i64,
     pub vpos_ms: i64,
     pub content: String,
-    /// Comment commands joined by space — preserves the legacy `mail` field
-    /// shape that niconicomments expects when rendering.
     pub mail: String,
     pub commands: Vec<String>,
     pub user_id: Option<String>,
     pub posted_at: Option<String>,
-    /// `"owner"`, `"main"`, `"easy"`.
     pub fork: String,
-    /// Convenience: `fork == "owner"`.
     pub is_owner: bool,
     pub nicoru_count: Option<i64>,
     pub score: Option<i64>,
@@ -91,8 +72,6 @@ impl ThreadsClient {
         Ok(Self { http, session })
     }
 
-    /// ダウンロードやコメント再取得用。nvcomment の 429 (混雑) は数分で解ける
-    /// ので、諦めて空のコメントで保存する前に長めに待ってやり直す。
     pub async fn fetch_comments_patiently(
         &self,
         setup: &NvCommentSetup,
@@ -139,9 +118,6 @@ impl ThreadsClient {
             .header(header::CONTENT_TYPE, "application/json")
             .header("x-frontend-id", FRONTEND_ID)
             .header("x-frontend-version", FRONTEND_VERSION);
-        // Threads endpoint normally uses `credentials: 'omit'`, but if the
-        // user has supplied a session we forward it for any login-gated
-        // threads variants.
         if let Some(cookie) = self.session.cookie_header() {
             request = request.header(header::COOKIE, cookie);
         }
@@ -150,7 +126,6 @@ impl ThreadsClient {
         let status = response.status();
         let bytes = response.bytes().await?;
 
-        // 混雑時は HTTP 429 + `meta.errorCode: TOO_MANY_REQUESTS`。少し待てば解ける。
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(ApiError::RateLimited);
         }
@@ -188,7 +163,6 @@ impl CommentApi for ThreadsClient {
     }
 }
 
-/// Public so unit tests can validate the projection without HTTP.
 pub fn parse_threads(envelope: &Value) -> Vec<Comment> {
     let Some(threads) = envelope.pointer("/data/threads").and_then(Value::as_array) else {
         return Vec::new();

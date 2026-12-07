@@ -20,9 +20,6 @@
   let toast = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // 段階1 では実 DL がまだ無いので、進捗が無いまま pending が並ぶだけ。
-  // 段階2 で worker が動き出したら startedAt / progress が更新される想定で、
-  // UI 側はとりあえず低頻度ポーリングで状態を反映する。
   let pollTimer: ReturnType<typeof setInterval> | null = null;
 
   function showToast(msg: string) {

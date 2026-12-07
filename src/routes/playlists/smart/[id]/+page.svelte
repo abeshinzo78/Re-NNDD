@@ -19,15 +19,8 @@
   let totalCount = $state(0);
   let loading = $state(true);
   let error = $state<string | null>(null);
-  // 進行中の refresh がどの smartId 向けかを記録するトークン。
-  // ユーザが detail ページを連続切替した時に、古い IPC レスポンスが
-  // 後から到着して現在表示中のリストを上書きするのを防ぐ (codex review)。
   let refreshingFor: string | null = null;
 
-  // Snapshot Search v2 は 1 リクエストあたり最大 100 件。ユーザ指定の
-  // 上限が無い場合は最大 500 件まで offset を進めて引っ張る。
-  // (検索 API のレート/負荷も考慮し 500 件で打ち切り。
-  // 「全件オートプレイ」のニーズに対しては十分。)
   async function fetchAllMatching(baseQuery: SearchQuery, userLimit: number | undefined) {
     const PAGE = 100;
     const HARD_CAP = 500;
@@ -72,8 +65,6 @@
     smart = sp;
     try {
       const baseQuery = filterToSearchQuery(sp.filter);
-      // Snapshot Search は q が空だと 400 になる。条件未設定の smart
-      // playlist はオンライン検索不可なので明示的にエラー表示する。
       if (!baseQuery.q) {
         if (refreshingFor !== captured) return;
         items = [];
@@ -94,16 +85,11 @@
     }
   }
 
-  // `$effect` は初回マウント時にも 1 度発火するので `onMount(refresh)` を
-  // 別途付けるのは二重呼び出しになる (queryLibraryVideos の IPC が 1 ページ
-  // ロードで 2 回走る)。effect 単発に揃える (series/[id], library/[id] と同パターン)。
   $effect(() => {
     void smartId;
     void refresh();
   });
 
-  // SearchHit は contentId が optional だが、queue に積めない hit は
-  // フィルタで弾く (再生先動画 ID が無いと itemHref が成立しない)。
   function toQueueItems(): PlaybackQueueItem[] {
     const out: PlaybackQueueItem[] = [];
     for (const it of items) {
@@ -132,7 +118,6 @@
     return item.thumbnailUrl ?? undefined;
   }
 
-  /** Snapshot Search の startTime は ISO 8601 文字列。yyyy/mm/dd へ整形。 */
   function postedAt(iso: string | undefined): string {
     if (!iso) return '';
     const d = new Date(iso);

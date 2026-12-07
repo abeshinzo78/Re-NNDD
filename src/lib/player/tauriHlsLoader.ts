@@ -69,8 +69,6 @@ export class TauriHlsLoader implements Loader<LoaderContext> {
           return;
         }
 
-        // `buffer` is the exact response body (a tauri::ipc::Response on the
-        // Rust side), so the Uint8Array view covers it 1:1 — no slicing needed.
         const bytes = new Uint8Array(buffer);
         this.stats.loaded = bytes.byteLength;
         this.stats.total = bytes.byteLength;
@@ -88,17 +86,12 @@ export class TauriHlsLoader implements Loader<LoaderContext> {
             `url=${context.url.slice(-80)}`,
         );
 
-        // AES key must be exactly 16 bytes in an ArrayBuffer — verify.
         if (kind === 'aes-key' && bytes.byteLength !== 16) {
           console.warn(
             `[TauriHlsLoader] unexpected AES key size: ${bytes.byteLength} (expected 16)`,
           );
         }
 
-        // Raw-byte responses carry no HTTP status/headers, so report a
-        // synthetic 200 on success (failures throw and are handled below) and
-        // pass no networkDetails. hls.js consumes `data` directly and infers
-        // the payload kind from responseType, not from a Content-Type header.
         callbacks.onSuccess({ url: context.url, data, code: 200 }, this.stats, context, null);
       } catch (e) {
         this.stats.loading.end = performance.now();

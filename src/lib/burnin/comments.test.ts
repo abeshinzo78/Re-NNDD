@@ -63,7 +63,6 @@ describe('toV1Threads', () => {
   });
 
   test('ローカルの Unix 秒 postedAt は ISO 8601 へ変換される', () => {
-    // niconicomments v1 は Date.parse(postedAt) でモード判定するため ISO が必須。
     const threads = toV1Threads([cmt({ postedAt: '1170000000' })]);
     expect(threads[0].comments[0].postedAt).toBe('2007-01-28T16:00:00.000Z');
   });

@@ -21,7 +21,6 @@
     page.url.searchParams.get('kind') === 'channel' ? 'channel' : 'user',
   );
   let nameParam = $derived(page.url.searchParams.get('name') ?? '');
-  // 名前付きで遷移してこなかった時は、一覧の取得で分かった名前 (チャンネル名) を使う。
   let fetchedName = $state('');
   let nickname = $derived(nameParam || fetchedName);
   let iconUrl = $derived(page.url.searchParams.get('icon') || null);
@@ -29,7 +28,6 @@
   type Tab = 'videos' | 'mylists' | 'series';
   let activeTab = $state<Tab>('videos');
 
-  // ---- 投稿動画 ----
   let items = $state<UserVideoItem[]>([]);
   let totalCount = $state(0);
   let loading = $state(true);
@@ -80,17 +78,11 @@
     }
   }
 
-  // ---- マイリスト一覧 ----
   let mylists = $state<UserMylistSummary[]>([]);
   let mylistsLoading = $state(false);
   let mylistsError = $state<string | null>(null);
-  // どの userId 分を読み込み済みか。「件数 0 か」では判定しない:
-  // 公開マイリストが 0 件のユーザーだと `mylists.length === 0` が永遠に真のままで、
-  // 読み込み完了 → 効果再発火 → 再読み込み… の無限ループに陥り「読み込み中…」から
-  // 進まなくなる。読み込み済みユーザーを覚える事で空結果でも一度で確定させる。
   let mylistsLoadedFor = $state<string | null>(null);
 
-  // 展開中のマイリスト ID とその動画一覧
   let expandedMylistId = $state<string | null>(null);
   let mylistVideos = $state<UserVideoItem[]>([]);
   let mylistVideosLoading = $state(false);
@@ -102,24 +94,21 @@
     mylistsError = null;
     try {
       const resp = await fetchUserMylists(target);
-      if (target !== userId) return; // 読み込み中に別ユーザーへ遷移した
+      if (target !== userId) return;
       mylists = resp.items;
       mylistsLoadedFor = target;
     } catch (e) {
       if (target !== userId) return;
       mylistsError = String(e);
-      // 空ではなくエラーとして確定させ、無限リトライを防ぐ (エラー表示は出る)。
       mylistsLoadedFor = target;
     } finally {
       mylistsLoading = false;
     }
   }
 
-  // ---- シリーズ一覧 ----
   let seriesList = $state<UserSeriesSummary[]>([]);
   let seriesLoading = $state(false);
   let seriesError = $state<string | null>(null);
-  // マイリスト同様、空結果での無限ループを避けるため読み込み済み userId を覚える。
   let seriesLoadedFor = $state<string | null>(null);
 
   let expandedSeriesId = $state<string | null>(null);
@@ -145,7 +134,6 @@
     }
   }
 
-  // ---- タブ切替時のデータロード ----
   $effect(() => {
     void [userId, kind, sortKey, sortOrder];
     if (activeTab === 'videos') {
@@ -165,9 +153,6 @@
     }
   });
 
-  // プロフィール切替時 (/user/A → /user/B はコンポーネントが再マウントされず
-  // userId だけ変わる) に展開状態を畳む。一覧自体は loadedFor !== userId 判定で
-  // 再取得される。読み取りは userId/kind のみなので他の効果とは競合しない。
   $effect(() => {
     void [userId, kind];
     fetchedName = '';
@@ -320,7 +305,6 @@
     </nav>
   {/if}
 
-  <!-- ===== 投稿動画タブ ===== -->
   {#if activeTab === 'videos'}
     <div class="toolbar">
       <button
@@ -439,7 +423,6 @@
     {/if}
   {/if}
 
-  <!-- ===== マイリストタブ ===== -->
   {#if activeTab === 'mylists'}
     {#if mylistsLoading}
       <div class="muted">読み込み中…</div>
@@ -546,7 +529,6 @@
     {/if}
   {/if}
 
-  <!-- ===== シリーズタブ ===== -->
   {#if activeTab === 'series'}
     {#if seriesLoading}
       <div class="muted">読み込み中…</div>
@@ -707,7 +689,6 @@
     text-decoration: underline;
   }
 
-  /* ---- Tabs ---- */
   .tabs {
     display: flex;
     gap: 2px;
@@ -733,7 +714,6 @@
     border-bottom-color: var(--theme-accent-soft);
   }
 
-  /* ---- Toolbar ---- */
   .toolbar {
     display: flex;
     gap: 6px;
@@ -797,7 +777,6 @@
     font-size: 13px;
   }
 
-  /* ---- Video list ---- */
   .results {
     list-style: none;
     padding: 0;
@@ -816,7 +795,6 @@
     border: 1px solid var(--theme-border);
     border-radius: 8px;
   }
-  /* プラグインアクションメニューはカード右上に重ねる (寄与 0 件なら描画されない)。 */
   .plugin-menu-pos {
     position: absolute;
     top: 6px;
@@ -902,7 +880,6 @@
     cursor: not-allowed;
   }
 
-  /* ---- Mylist / Series card list ---- */
   .card-list {
     display: flex;
     flex-direction: column;
@@ -994,7 +971,6 @@
     color: var(--theme-accent-soft);
   }
 
-  /* ---- Expanded video list ---- */
   .expanded-list {
     margin: 0 0 4px 12px;
     padding-left: 12px;

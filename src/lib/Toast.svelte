@@ -1,32 +1,19 @@
 <script lang="ts">
-  // アプリ全体に 1 つだけ存在するトースト表示コンテナ。
-  // `+layout.svelte` の末尾に <Toast /> を 1 つ置く。
-  //
-  // 重要な不変条件:
-  // - プラグイン寄与 0 件のとき DOM は **完全に空** になる (display: none ではなく
-  //   each ループの結果が 0 要素)。プラグイン未使用時の DOM フットプリントを
-  //   増やさない設計。
-  // - eventBus 経由で notify:toast を購読する。プラグインの notify.toast 発火
-  //   時 (Rust dispatcher → emit_event) にこのコンポーネントが拾い上げる。
   import { onDestroy, onMount } from 'svelte';
   import * as pluginBus from '$lib/plugins/eventBus';
   import { dismissToast, listToasts, showToast } from '$lib/toastStore.svelte';
 
-  // pluginBus.on は owner が必要。host (アプリ本体) は固有 owner 名で識別。
   const OWNER = '__host_toast__';
 
   let toasts = $derived(listToasts());
 
   onMount(() => {
     pluginBus.on(OWNER, 'notify:toast', (payload: unknown) => {
-      // payload の shape は dispatcher::handle_notify_toast 由来:
-      //   { pluginId: string, message: string, kind: string }
       if (!payload || typeof payload !== 'object') return;
       const p = payload as { pluginId?: unknown; message?: unknown; kind?: unknown };
       if (typeof p.message !== 'string') return;
       const kind = typeof p.kind === 'string' ? p.kind : 'info';
       const pluginId = typeof p.pluginId === 'string' ? p.pluginId : null;
-      // 未知 kind は info として扱う (forward-compat)。
       const normalized: 'info' | 'ok' | 'warn' | 'error' =
         kind === 'ok' || kind === 'warn' || kind === 'error' ? kind : 'info';
       showToast(p.message, normalized, { pluginId });
@@ -34,8 +21,6 @@
   });
 
   onDestroy(() => {
-    // host owner の listener を一括解除。layout は通常 unmount しないが、
-    // テスト環境や HMR で再 mount される場合に古い listener が残らないように。
     pluginBus.offAllByOwner(OWNER);
   });
 </script>
@@ -70,8 +55,6 @@
     flex-direction: column;
     gap: 8px;
     max-width: 360px;
-    /* MiniPlayer (z-index 8500 想定) より上、しかし全画面 video の上には
-       出さない (全画面中はそもそも DOM ツリー上のここは隠れる)。 */
   }
   .toast {
     display: flex;

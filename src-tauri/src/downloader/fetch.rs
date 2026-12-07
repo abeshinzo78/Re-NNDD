@@ -1,9 +1,3 @@
-//! Domand HTTP クライアント。
-//!
-//! niconico の Domand CDN は UA / Referer / sec-fetch-* を見て 403 を返すので、
-//! ブラウザ風のヘッダを揃えて投げる必要がある。`commands::fetch_hls_resource`
-//! と同じヘッダを使うが、こちらは Tauri command ではなく純粋な Rust 関数。
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,8 +17,6 @@ pub struct DomandClient {
 
 impl DomandClient {
     pub fn new(session: Arc<SessionStore>) -> Result<Self, ApiError> {
-        // gzip は ON にしない: CloudFront が稀に Content-Encoding: gzip を
-        // 非 gzip ボディに付けてくる事故対策（既存 fetch_hls_resource と同じ）。
         let http = reqwest::Client::builder()
             .user_agent(BROWSER_UA)
             .timeout(Duration::from_secs(30))
@@ -32,7 +24,6 @@ impl DomandClient {
         Ok(Self { http, session })
     }
 
-    /// 任意 URL を GET。CDN ホスト制限はかけない（呼び出し側が責任を持つ）。
     pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, ApiError> {
         self.get_range(url, None, None).await
     }
@@ -43,7 +34,6 @@ impl DomandClient {
             .map_err(|e| ApiError::ResponseShape(format!("non-UTF8 playlist body: {e}")))
     }
 
-    /// HTTP Range 付き GET。`end` は **inclusive** （RFC 7233）。
     pub async fn get_range(
         &self,
         url: &str,

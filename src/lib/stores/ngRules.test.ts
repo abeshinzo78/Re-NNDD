@@ -107,7 +107,6 @@ describe('isRankingItemBlocked', () => {
 
   test('tag rule is skipped when tags are not provided yet', () => {
     const rules = [makeRule({ targetType: 'tag', matchMode: 'partial', pattern: 'ニコニコ' })];
-    // tags=undefined → ルール無効化扱い (= ブロックしない)
     expect(isRankingItemBlocked(rules, item, undefined).blocked).toBe(false);
   });
 

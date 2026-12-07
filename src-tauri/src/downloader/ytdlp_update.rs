@@ -1,26 +1,3 @@
-//! yt-dlp のアップデート追従。
-//!
-//! niconico は動画配信の仕様をちょくちょく変える。追従しているのは yt-dlp 側
-//! なので、同梱した yt-dlp が古くなるとアプリごと DL 不能になる。アプリの
-//! リリースを待たずに yt-dlp だけ更新できる導線を用意する。
-//!
-//! 設計は Parabolic (Nickvision) の `YtdlpExecutableService` を踏襲:
-//!
-//! - stable は `yt-dlp/yt-dlp`、nightly は `yt-dlp/yt-dlp-nightly-builds` を見る
-//! - OS / アーキテクチャごとの単体バイナリ資産名を選ぶ
-//! - DL した物は `<app_data_dir>/bin/` に置き、同梱版より優先して使う
-//!   ([`crate::downloader::tools::resolve`])
-//! - 入れた版は `settings` テーブルに記録して次回起動でも判るようにする
-//!
-//! Parabolic から足したところ:
-//!
-//! - GitHub API が塞がれている / レート制限に当たっている環境向けに、
-//!   `releases/latest/download/...` の 302 から tag を読む経路をフォールバック
-//!   として持つ (API 版は認証なしだと 60 req/h でよく枯れる)
-//! - リリース同梱の `SHA2-256SUMS` と突き合わせて改竄・破損を弾く
-//! - 入れ替え前に `--version` を実行して、動く物であることを確認してから
-//!   本番パスへ rename する (壊れた DL で既存の yt-dlp を潰さない)
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,35 +13,15 @@ use crate::error::{ApiError, AppError, Result};
 use crate::library::db::LibraryHandle;
 use crate::library::settings;
 
-// ===================== 設定キー =====================
-
-/// 実際に入れた yt-dlp の版 (バイナリの `--version` 出力)。
 pub const KEY_INSTALLED_VERSION: &str = "ytdlp.installed_version";
-/// 追従するチャンネル (`stable` / `nightly`)。
 pub const KEY_CHANNEL: &str = "ytdlp.update_channel";
-/// 起動時に自動でチェックするか。
 pub const KEY_AUTO_CHECK: &str = "ytdlp.auto_check";
-/// 新版を見つけたら確認なしで入れるか。
 pub const KEY_AUTO_INSTALL: &str = "ytdlp.auto_install";
-/// 最後にチェックした時刻 (Unix 秒)。
 pub const KEY_LAST_CHECKED_AT: &str = "ytdlp.last_checked_at";
-/// 最後のチェックで見えた最新版。
 pub const KEY_LATEST_KNOWN: &str = "ytdlp.latest_known_version";
 
-/// 自動チェックの間隔。yt-dlp の stable は数週間に 1 回、nightly は毎日なので
-/// 起動のたびに叩く必要はない。
 const AUTO_CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
 
-// ===================== バージョン =====================
-
-/// yt-dlp の版。
-///
-/// stable は `2026.08.19` の 3 要素、nightly は `2026.08.20.234504`
-/// (= yyyy.mm.dd.HHMMSS) の 4 要素。4 要素目が 0 でなければ nightly と見なす
-/// (Parabolic が `AppVersion.Revision > 0` でプレビュー判定しているのと同じ)。
-///
-/// 比較は数値タプル、表示は元の文字列。`2026.08.19` を再構築しようとすると
-/// ゼロ詰めの桁数を推測する羽目になるので、素直に生文字列を持っておく。
 #[derive(Debug, Clone)]
 pub struct YtdlpVersion {
     parts: [u64; 4],
@@ -72,10 +29,6 @@ pub struct YtdlpVersion {
 }
 
 impl YtdlpVersion {
-    /// `--version` 出力や GitHub の tag 名から版を読む。
-    ///
-    /// 先頭の空でない行の最初のトークンだけを見る (`2026.08.19 (dev)` のような
-    /// 出力にも耐えるため)。`v` 接頭辞は落とす。
     pub fn parse(s: &str) -> Option<Self> {
         let token = s
             .lines()
@@ -93,8 +46,6 @@ impl YtdlpVersion {
             if count >= 4 {
                 return None;
             }
-            // 空セグメント (`2026..19`) や非数字 (`2026.08.19-rc1`) は弾く。
-            // 桁数を絞っておけば u64 が溢れることもない。
             if seg.is_empty() || seg.len() > 12 || !seg.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
@@ -110,7 +61,6 @@ impl YtdlpVersion {
         })
     }
 
-    /// nightly ビルドか (= 4 要素目を持つか)。
     pub fn is_nightly(&self) -> bool {
         self.parts[3] > 0
     }
@@ -147,8 +97,6 @@ impl Serialize for YtdlpVersion {
     }
 }
 
-// ===================== チャンネル =====================
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
@@ -158,7 +106,6 @@ pub enum UpdateChannel {
 }
 
 impl UpdateChannel {
-    /// 設定値 (自由文字列) から。未知の値は stable 扱い。
     pub fn parse(s: &str) -> Self {
         if s.trim().eq_ignore_ascii_case("nightly") {
             Self::Nightly
@@ -174,7 +121,6 @@ impl UpdateChannel {
         }
     }
 
-    /// リリースを配っている GitHub リポジトリ (`owner/repo`)。
     pub fn repo(self) -> &'static str {
         match self {
             Self::Stable => "yt-dlp/yt-dlp",
@@ -183,13 +129,6 @@ impl UpdateChannel {
     }
 }
 
-// ===================== 資産名 =====================
-
-/// この OS / アーキテクチャで落とすべきリリース資産の名前。
-///
-/// yt-dlp のリリースには単体実行ファイル (PyInstaller) と、Python 前提の
-/// zipimport 版 (`yt-dlp`) がある。素の `yt-dlp` は Python が要るので、
-/// 単体で動く物がある環境ではそちらを選ぶ。
 pub const fn asset_name() -> &'static str {
     if cfg!(target_os = "windows") {
         if cfg!(target_arch = "aarch64") {
@@ -205,8 +144,6 @@ pub const fn asset_name() -> &'static str {
         } else if cfg!(target_arch = "x86_64") {
             "yt-dlp_linux"
         } else {
-            // armv7 などは単体バイナリが zip でしか配られていない。
-            // Python 前提の zipimport 版に落とす。
             "yt-dlp"
         }
     } else if cfg!(target_os = "macos") {
@@ -216,36 +153,24 @@ pub const fn asset_name() -> &'static str {
     }
 }
 
-/// リリースに同梱されている SHA-256 一覧のファイル名。
 const SUMS_ASSET: &str = "SHA2-256SUMS";
-
-// ===================== リリース情報 =====================
 
 #[derive(Debug, Clone)]
 pub struct ReleaseInfo {
     pub version: YtdlpVersion,
-    /// この OS 向け単体バイナリの DL URL。
     pub asset_url: String,
-    /// `SHA2-256SUMS` の URL。
     pub sums_url: String,
-    /// リリースページ (UI から開く用)。
     pub release_url: String,
-    /// どの経路で解決したか (`api` / `redirect`)。診断用。
     pub via: &'static str,
 }
 
 const GITHUB_API_BASE: &str = "https://api.github.com";
 const GITHUB_WEB_BASE: &str = "https://github.com";
 
-/// GitHub リリースを見に行くクライアント。
 pub struct UpdateClient {
-    /// リダイレクトを追う方 (API 呼び出し / 資産 DL)。
     http: reqwest::Client,
-    /// リダイレクトを追わない方 (302 の Location から tag を読む)。
     probe: reqwest::Client,
-    /// `https://api.github.com`。テストで差し替える。
     api_base: String,
-    /// `https://github.com`。テストで差し替える。
     web_base: String,
 }
 
@@ -261,13 +186,10 @@ impl UpdateClient {
         Self::with_bases(GITHUB_API_BASE, GITHUB_WEB_BASE)
     }
 
-    /// 接続先を差し替えられる構築子 (テスト用。本番は [`UpdateClient::new`])。
     fn with_bases(api_base: &str, web_base: &str) -> std::result::Result<Self, ApiError> {
         let http = reqwest::Client::builder()
             .user_agent(user_agent())
             .connect_timeout(Duration::from_secs(15))
-            // 資産 DL は回線次第で数分かかる。全体タイムアウトではなく
-            // 「無音が続いたら諦める」read timeout で止める。
             .read_timeout(Duration::from_secs(60))
             .build()?;
         let probe = reqwest::Client::builder()
@@ -284,9 +206,6 @@ impl UpdateClient {
         })
     }
 
-    /// チャンネルの最新リリースを取る。
-    ///
-    /// GitHub API を先に試し、駄目なら 302 経由にフォールバックする。
     pub async fn latest_release(
         &self,
         channel: UpdateChannel,
@@ -376,9 +295,6 @@ impl UpdateClient {
         })
     }
 
-    /// `releases/latest/download/<file>` は必ず
-    /// `releases/download/<tag>/<file>` へ 302 する。この Location から tag を
-    /// 読めば API を叩かずに最新版が判る (レート制限も認証も無い)。
     async fn latest_via_redirect(
         &self,
         channel: UpdateChannel,
@@ -415,11 +331,6 @@ impl UpdateClient {
         })
     }
 
-    /// リリース同梱の `SHA2-256SUMS` から、この OS 向け資産の期待ハッシュを引く。
-    ///
-    /// 取れなかった場合は `None`。整合性チェックは「取れたら必ず照合する」
-    /// 運用にして、取れないだけで更新を止めることはしない (古いリリースには
-    /// SUMS が無い)。
     pub async fn expected_sha256(&self, release: &ReleaseInfo) -> Option<String> {
         let resp = self
             .http
@@ -435,9 +346,6 @@ impl UpdateClient {
         find_sha256(&body, asset_name())
     }
 
-    /// 資産を `dest` に落とす。SHA-256 を計算しながら書く。
-    ///
-    /// `on_progress(downloaded, total)` は 128 KiB ごと + 完了時に呼ばれる。
     pub async fn download_asset<F>(
         &self,
         url: &str,
@@ -470,8 +378,6 @@ impl UpdateClient {
                 on_progress(downloaded, total);
             }
         }
-        // ここで flush/sync しておかないと、直後の `--version` 実行で
-        // 中途半端な内容を掴む可能性がある。
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
@@ -493,7 +399,6 @@ fn download_url(web_base: &str, repo: &str, tag: &str, asset: &str) -> String {
     format!("{web_base}/{repo}/releases/download/{tag}/{asset}")
 }
 
-/// `https://github.com/o/r/releases/download/<tag>/<file>` から `<tag>` を抜く。
 fn tag_from_download_url(url: &str) -> Option<&str> {
     let rest = url.split("/releases/download/").nth(1)?;
     let tag = rest.split('/').next()?;
@@ -504,14 +409,12 @@ fn tag_from_download_url(url: &str) -> Option<&str> {
     }
 }
 
-/// `<sha256>  <filename>` 形式の一覧から、指定ファイルのハッシュを引く。
 fn find_sha256(body: &str, filename: &str) -> Option<String> {
     for line in body.lines() {
         let mut it = line.split_whitespace();
         let (Some(hash), Some(name)) = (it.next(), it.next()) else {
             continue;
         };
-        // `sha256sum` はバイナリモードだと名前の頭に `*` を付ける。
         let name = name.strip_prefix('*').unwrap_or(name);
         if name == filename && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Some(hash.to_ascii_lowercase());
@@ -525,26 +428,18 @@ fn hex_lower(bytes: &[u8]) -> String {
     bytes
         .iter()
         .fold(String::with_capacity(bytes.len() * 2), |mut acc, b| {
-            // String への write! は失敗しない。
             let _ = write!(acc, "{b:02x}");
             acc
         })
 }
 
-// ===================== 進捗の共有状態 =====================
-
-/// インストールの進行状況。フロントは `ytdlp_update_status` を
-/// 低頻度ポーリングして読む (このアプリは DL キューも同じ流儀)。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProgress {
-    /// `idle` / `checking` / `downloading` / `verifying` / `installing` / `done` / `error`
     pub phase: String,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
-    /// 対象の版 (判っていれば)。
     pub version: Option<String>,
-    /// 人間向けの補足 (エラー文言など)。
     pub message: Option<String>,
 }
 
@@ -560,12 +455,6 @@ impl Default for UpdateProgress {
     }
 }
 
-/// インストールの進捗。
-///
-/// 二重インストール防止と「DL 中に差し替えない」の排他は
-/// [`crate::commands::DownloadTasks::try_begin_binary_swap`] が一手に引き受ける
-/// (走っている DL と同じ Mutex で見ないと check-then-act の隙間が空くため)。
-/// ここは表示用の状態だけを持つ。
 #[derive(Default)]
 pub struct YtdlpUpdateState {
     progress: Mutex<UpdateProgress>,
@@ -602,9 +491,6 @@ impl YtdlpUpdateState {
     }
 }
 
-// ===================== 版の取得 =====================
-
-/// 実行ファイルの `--version` を読む。
 pub async fn probe_version(command: &str) -> Option<YtdlpVersion> {
     let out = tools::tokio_command(command)
         .arg("--version")
@@ -617,53 +503,36 @@ pub async fn probe_version(command: &str) -> Option<YtdlpVersion> {
     YtdlpVersion::parse(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// 同梱 / PATH 版 (= managed を除いた解決結果) を探す。
-///
-/// 「アプリを更新したら同梱版の方が新しくなった」を検出するために使う。
 fn fallback_resolved(app: &tauri::AppHandle) -> tools::Resolved {
     tools::resolve_skipping_managed(Some(app), "yt-dlp")
 }
 
-// ===================== Tauri コマンド =====================
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtdlpUpdateCheck {
-    /// 追従チャンネル。
     pub channel: String,
-    /// 今 yt-dlp として使われている実行ファイル。
     pub current_path: String,
-    /// その版 (`--version` の実測値)。取れなければ `null`。
     pub current_version: Option<String>,
-    /// 由来 (`managed` / `bundled` / `sidecar` / `system_path` / `not_found`)。
     pub current_source: String,
-    /// リモートの最新版。オフライン等で取れなければ `null`。
     pub latest_version: Option<String>,
-    /// リリースページ URL。
     pub release_url: Option<String>,
-    /// 更新できるか (最新 > 現在)。
     pub update_available: bool,
-    /// アプリが管理している版を入れているか。
     pub managed_installed: bool,
-    /// 管理下バイナリのパス (入っていれば)。
     pub managed_path: Option<String>,
-    /// 同梱 / PATH 版の方が新しいか (= 管理下の物を消した方が良い状態)。
     pub fallback_is_newer: bool,
-    /// 同梱 / PATH 版の版。
     pub fallback_version: Option<String>,
-    /// 最後にチェックした時刻 (Unix 秒)。
     pub last_checked_at: Option<i64>,
-    /// 取得経路 (`api` / `redirect`)。診断用。
     pub via: Option<String>,
-    /// 最新版を取れなかった理由。
     pub error: Option<String>,
 }
 
 fn now_unix() -> i64 {
-    chrono::Utc::now().timestamp()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
-/// 設定からチャンネルを読む。引数が来ていればそちらを優先。
 async fn resolve_channel(explicit: Option<String>, library: &LibraryHandle) -> UpdateChannel {
     if let Some(s) = explicit {
         return UpdateChannel::parse(&s);
@@ -676,7 +545,6 @@ async fn resolve_channel(explicit: Option<String>, library: &LibraryHandle) -> U
         .unwrap_or_default()
 }
 
-/// 現在の状態 + リモート最新版を調べる。
 #[tauri::command]
 pub async fn ytdlp_check_update(
     channel: Option<String>,
@@ -702,7 +570,6 @@ async fn check_update_inner(
     let managed = tools::managed_path(Some(app), "yt-dlp");
     let managed_installed = managed.as_ref().is_some_and(|p| p.is_file());
 
-    // 同梱版が managed より新しいかは、managed が入っている時だけ意味を持つ。
     let fallback = fallback_resolved(app);
     let fallback_version =
         if managed_installed && !matches!(fallback.source, tools::BinarySource::NotFound) {
@@ -730,7 +597,6 @@ async fn check_update_inner(
 
     let update_available = match (&latest, &current_version) {
         (Some(l), Some(c)) => l > c,
-        // 版が読めない (= yt-dlp が無い / 壊れている) なら入れる価値がある。
         (Some(_), None) => true,
         (None, _) => false,
     };
@@ -763,16 +629,13 @@ async fn check_update_inner(
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtdlpInstallResult {
-    /// 入れた版 (バイナリの `--version` 実測値)。
     pub version: String,
     pub path: String,
     pub bytes: u64,
-    /// `SHA2-256SUMS` と照合できたか。
     pub sha256_verified: bool,
     pub channel: String,
 }
 
-/// 最新版を落として `<app_data_dir>/bin` に入れる。
 #[tauri::command]
 pub async fn ytdlp_install_update(
     channel: Option<String>,
@@ -793,9 +656,6 @@ async fn install_update_inner(
     tasks: &crate::commands::DownloadTasks,
     app: &tauri::AppHandle,
 ) -> Result<YtdlpInstallResult> {
-    // 差し替え権をここで取る。二重インストール防止と「DL 中に差し替えない」
-    // を 1 つのロックで同時に満たす。ガードを持っている間は新しい DL も
-    // 弾かれるので、確認した後に DL が始まる隙間が無い。
     let Some(_swap) = tasks.try_begin_binary_swap() else {
         return Err(AppError::Other(
             "yt-dlp を更新できません。実行中のダウンロード、または別の更新の\
@@ -851,7 +711,6 @@ async fn install_update_run(
         .await
         .map_err(|e| AppError::Other(format!("{} を作成できません: {e}", dir.display())))?;
     let dest = dir.join(tools::exe_file_name("yt-dlp"));
-    // 前回の中断で残った物を掃除しておく (残しても実害はないが容量を食う)。
     cleanup_temp_files(&dir).await;
     let tmp = dir.join(format!("{TEMP_PREFIX}{}", std::process::id()));
 
@@ -892,8 +751,6 @@ async fn install_update_run(
         }
     };
 
-    // 実行ビットを立ててから `--version` を通す。ここまで通って初めて
-    // 既存のバイナリを置き換える (壊れた DL で動く物を潰さない)。
     set_executable(&tmp).await?;
     let Some(installed_version) = probe_version(&tmp.to_string_lossy()).await else {
         let _ = tokio::fs::remove_file(&tmp).await;
@@ -903,8 +760,6 @@ async fn install_update_run(
         )));
     };
     if installed_version != release.version {
-        // GitHub の tag と中身が食い違うのは異常だが、実測値の方が真なので
-        // そちらを採用して続行する。
         tracing::warn!(
             tag = %version_str,
             reported = %installed_version,
@@ -913,17 +768,7 @@ async fn install_update_run(
     }
 
     state.set_phase("installing", Some(&installed_version.to_string()));
-    // `std::fs::rename` は既存ファイルを置き換える (Windows でも
-    // `MoveFileExW(.., MOVEFILE_REPLACE_EXISTING)`、失敗時は
-    // `SetFileInformationByHandle` + `FileRenameInfoEx`)。なので「2 回目以降の
-    // 更新で dest が既にある」こと自体は問題にならない。
-    // 問題になるのは Windows で **置き換え先が実行中イメージとして開かれて
-    // いる** 場合で、ここは共有違反で弾かれる。差し替え権 (try_begin_binary_swap)
-    // で長い掴みは排除してあるが、`--version` 程度の一瞬の起動まで数えると
-    // UI が固まるので数えていない。その取りこぼしを短いリトライで吸収する。
     replace_with_retry(&tmp, &dest).await?;
-    // rename でパーミッションは保たれるが、既存ファイルを置換した場合に
-    // 備えてもう一度立てておく。
     set_executable(&dest).await?;
 
     {
@@ -933,7 +778,6 @@ async fn install_update_run(
         let _ = settings::set(&conn, KEY_LAST_CHECKED_AT, &now_unix().to_string());
         let _ = settings::set(&conn, KEY_CHANNEL, channel.as_str());
     }
-    // これを忘れると次の DL まで古いパスを掴んだままになる。
     tools::invalidate();
 
     tracing::info!(
@@ -953,7 +797,6 @@ async fn install_update_run(
     })
 }
 
-/// インストールの進行状況。フロントがポーリングする。
 #[tauri::command]
 pub async fn ytdlp_update_status(
     state: State<'_, Arc<YtdlpUpdateState>>,
@@ -961,18 +804,12 @@ pub async fn ytdlp_update_status(
     Ok(state.snapshot())
 }
 
-/// 管理下の yt-dlp を消して同梱 / PATH 版に戻す。
 #[tauri::command]
 pub async fn ytdlp_remove_managed(
     library: State<'_, Arc<LibraryHandle>>,
     tasks: State<'_, crate::commands::DownloadTasks>,
     app: tauri::AppHandle,
 ) -> Result<bool> {
-    // インストールと同じ差し替え権を取る。これを取らずに消すと、
-    // 走っているインストールが rename した直後・成功を記録する前に消えて
-    // 「成功したのに実行ファイルが無い」状態になったり、逆に消した直後に
-    // インストールがファイルを作り直して「同梱版に戻した」が嘘になる
-    // (Codex review P2)。
     let Some(_swap) = tasks.try_begin_binary_swap() else {
         return Err(AppError::Other(
             "yt-dlp を差し替えられません。実行中のダウンロード、または更新の\
@@ -998,15 +835,6 @@ pub async fn ytdlp_remove_managed(
     Ok(existed)
 }
 
-// ===================== 起動時の自動チェック =====================
-
-/// 起動直後に走らせる自動チェック。
-///
-/// - `ytdlp.auto_check` が false なら何もしない
-/// - 前回チェックから 24h 経っていなければ何もしない
-/// - `ytdlp.auto_install` が true で新版があればそのまま入れる
-///
-/// 失敗しても起動は止めない (ログだけ)。
 pub fn spawn_auto_check(
     app: tauri::AppHandle,
     library: Arc<LibraryHandle>,
@@ -1014,14 +842,12 @@ pub fn spawn_auto_check(
     tasks: crate::commands::DownloadTasks,
 ) {
     tauri::async_runtime::spawn(async move {
-        // 起動直後はライブラリ読み込み等で忙しいので少し待つ。
         tokio::time::sleep(Duration::from_secs(5)).await;
 
         let (auto_check, auto_install, channel, last_checked) = {
             let conn = library.lock().await;
             let read = |key: &str| settings::get(&conn, key).ok().flatten();
             (
-                // 既定 ON。明示的に "false" の時だけ止める。
                 read(KEY_AUTO_CHECK).is_none_or(|v| v != "false"),
                 read(KEY_AUTO_INSTALL).is_some_and(|v| v == "true"),
                 read(KEY_CHANNEL)
@@ -1070,8 +896,6 @@ pub fn spawn_auto_check(
     });
 }
 
-// ===================== 補助 =====================
-
 async fn set_executable(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -1091,18 +915,9 @@ async fn set_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 差し替え (rename) の再試行回数と間隔。
-///
-/// Windows で置き換え先が一瞬だけ開かれている (`--version` 起動など) ケースを
-/// 吸収するためのもの。合計 1 秒ちょっと待って駄目なら諦める。
 const REPLACE_ATTEMPTS: u32 = 5;
 const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(300);
 
-/// `tmp` を `dest` へ差し替える。共有違反などで弾かれたら短くリトライする。
-///
-/// 失敗しても `tmp` はそのまま残る (呼び出し側が消す)。既存の `dest` は
-/// rename が成功したときだけ置き換わるので、途中で諦めても動く yt-dlp が
-/// 消えることはない。
 async fn replace_with_retry(tmp: &Path, dest: &Path) -> Result<()> {
     let mut last_err = None;
     for attempt in 1..=REPLACE_ATTEMPTS {
@@ -1131,23 +946,10 @@ async fn replace_with_retry(tmp: &Path, dest: &Path) -> Result<()> {
     )))
 }
 
-/// 一時ファイル名の接頭辞。この後ろに PID が付く。
 const TEMP_PREFIX: &str = "yt-dlp.download-";
 
-/// 他プロセスの一時ファイルを「もう誰も書いていない」と見なす経過時間。
-///
-/// アップデートの DL は普通 1 分もかからないので、1 時間放置されている物は
-/// 中断された残骸と判断してよい。
 const STALE_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
 
-/// 中断で残った `yt-dlp.download-*` を掃除する。
-///
-/// 消すのは自分の PID の物か、十分に古い物だけ。差し替え権
-/// ([`crate::commands::DownloadTasks::try_begin_binary_swap`]) はプロセス内の
-/// 排他しか効かないので、アプリを 2 つ起動していると片方の掃除が、もう片方が
-/// 今まさに書いている `yt-dlp.download-<相手の PID>` を消してしまう。Unix では
-/// 書き込み自体は続くが、その後の chmod / rename がパス消失で失敗する
-/// (Codex review P2)。
 async fn cleanup_temp_files(dir: &Path) {
     let own = format!("{TEMP_PREFIX}{}", std::process::id());
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
@@ -1159,11 +961,7 @@ async fn cleanup_temp_files(dir: &Path) {
         if !name.starts_with(TEMP_PREFIX) {
             continue;
         }
-        // 自分の残骸は無条件に消してよい (このプロセスで書いている物は
-        // 今から作る物だけで、それはまだ存在しない)。
         if name != own {
-            // 他プロセスの物は、十分に古い場合だけ。mtime が読めない・
-            // 未来の場合は触らない (安全側)。
             let fresh = entry
                 .metadata()
                 .await
@@ -1184,8 +982,6 @@ async fn cleanup_temp_files(dir: &Path) {
 mod tests {
     use super::*;
 
-    // ---- バージョン ----
-
     #[test]
     fn parses_stable_version() {
         let v = YtdlpVersion::parse("2026.08.19").unwrap();
@@ -1202,7 +998,6 @@ mod tests {
 
     #[test]
     fn parses_version_command_output() {
-        // `yt-dlp --version` は改行付きで 1 行返す。dev ビルドは後ろに注記が付く。
         assert_eq!(
             YtdlpVersion::parse("2026.08.19\n").unwrap().to_string(),
             "2026.08.19"
@@ -1225,10 +1020,10 @@ mod tests {
             "",
             "\n\n",
             "stable",
-            "2026.08",        // 3 要素未満
-            "2026.08.19.1.2", // 5 要素
-            "2026..19",       // 空セグメント
-            "2026.08.19-rc1", // 非数字
+            "2026.08",
+            "2026.08.19.1.2",
+            "2026..19",
+            "2026.08.19-rc1",
             "2026.08.1a",
         ] {
             assert!(YtdlpVersion::parse(s).is_none(), "should reject: {s:?}");
@@ -1240,8 +1035,6 @@ mod tests {
         let older = YtdlpVersion::parse("2026.07.31").unwrap();
         let newer = YtdlpVersion::parse("2026.08.19").unwrap();
         assert!(newer > older);
-        // ゼロ詰めの文字列比較だと 2026.10.01 < 2026.9.01 になりかねないので
-        // 数値比較であることを確認する。
         let sep = YtdlpVersion::parse("2026.9.1").unwrap();
         let oct = YtdlpVersion::parse("2026.10.01").unwrap();
         assert!(oct > sep);
@@ -1252,7 +1045,6 @@ mod tests {
         let stable = YtdlpVersion::parse("2026.08.20").unwrap();
         let nightly = YtdlpVersion::parse("2026.08.20.234504").unwrap();
         assert!(nightly > stable);
-        // 翌日の stable は前日の nightly より新しい。
         let next = YtdlpVersion::parse("2026.08.21").unwrap();
         assert!(next > nightly);
     }
@@ -1265,14 +1057,11 @@ mod tests {
         );
     }
 
-    // ---- チャンネル ----
-
     #[test]
     fn channel_parsing_and_repos() {
         assert_eq!(UpdateChannel::parse("nightly"), UpdateChannel::Nightly);
         assert_eq!(UpdateChannel::parse("Nightly"), UpdateChannel::Nightly);
         assert_eq!(UpdateChannel::parse("stable"), UpdateChannel::Stable);
-        // 未知の値・空文字は stable に倒す。
         assert_eq!(UpdateChannel::parse("beta"), UpdateChannel::Stable);
         assert_eq!(UpdateChannel::parse(""), UpdateChannel::Stable);
         assert_eq!(UpdateChannel::Stable.repo(), "yt-dlp/yt-dlp");
@@ -1281,8 +1070,6 @@ mod tests {
             "yt-dlp/yt-dlp-nightly-builds"
         );
     }
-
-    // ---- 資産名 ----
 
     #[test]
     fn asset_name_matches_platform() {
@@ -1296,11 +1083,8 @@ mod tests {
         } else if cfg!(target_os = "windows") && cfg!(target_arch = "x86_64") {
             assert_eq!(name, "yt-dlp.exe");
         }
-        // どのプラットフォームでも空にはならない。
         assert!(!name.is_empty());
     }
-
-    // ---- URL / SUMS ----
 
     #[test]
     fn extracts_tag_from_redirect_location() {
@@ -1337,7 +1121,6 @@ mod tests {
             ),
             "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_linux"
         );
-        // 末尾スラッシュは with_bases が落とすので二重スラッシュにはならない。
         let client =
             UpdateClient::with_bases("https://api.example/", "https://web.example/").unwrap();
         assert_eq!(client.web_base, "https://web.example");
@@ -1346,7 +1129,6 @@ mod tests {
 
     #[test]
     fn finds_sha256_for_asset() {
-        // 実際の SHA2-256SUMS の一部。
         let body = "\
 1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6  yt-dlp
 58162f9bfdc27458ea47bfcb311cf47028f17d8154a8bf7d689861d46399230a  yt-dlp_linux
@@ -1356,7 +1138,6 @@ b16e4dab368a816cd05d477d698a605a6ae87ccee1c8ffd38fa21d7254141fcc  yt-dlp_linux_a
             find_sha256(body, "yt-dlp_linux").as_deref(),
             Some("58162f9bfdc27458ea47bfcb311cf47028f17d8154a8bf7d689861d46399230a")
         );
-        // 前方一致で誤爆しないこと (`yt-dlp` が `yt-dlp_linux` を拾わない)。
         assert_eq!(
             find_sha256(body, "yt-dlp").as_deref(),
             Some("1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6")
@@ -1371,7 +1152,6 @@ notahash  yt-dlp_linux
 1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6
 58162f9bfdc27458ea47bfcb311cf47028f17d8154a8bf7d689861d46399230a  *yt-dlp_linux
 ";
-        // 短すぎるハッシュ / 名前欠けは飛ばし、`*` 付き (バイナリモード) は拾う。
         assert_eq!(
             find_sha256(body, "yt-dlp_linux").as_deref(),
             Some("58162f9bfdc27458ea47bfcb311cf47028f17d8154a8bf7d689861d46399230a")
@@ -1386,15 +1166,12 @@ notahash  yt-dlp_linux
 
     #[test]
     fn sha256_of_known_input() {
-        // 空入力の SHA-256 (回帰用の固定値)。
         let digest = Sha256::digest([]);
         assert_eq!(
             hex_lower(&digest),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
     }
-
-    // ---- 進捗状態 ----
 
     #[test]
     fn progress_starts_idle() {
@@ -1420,13 +1197,9 @@ notahash  yt-dlp_linux
         let p = state.snapshot();
         assert_eq!(p.phase, "error");
         assert_eq!(p.message.as_deref(), Some("boom"));
-        // エラーでも直前の版・バイト数は残す (UI がどこで転けたか出せる)。
         assert_eq!(p.version.as_deref(), Some("2026.08.19"));
     }
 
-    // ---- 一時ファイル掃除 ----
-
-    /// `path` の mtime を `age` だけ過去にずらす。
     fn age_file(path: &Path, age: Duration) {
         let f = std::fs::File::options().write(true).open(path).unwrap();
         let when = std::time::SystemTime::now() - age;
@@ -1440,9 +1213,7 @@ notahash  yt-dlp_linux
         let own = dir
             .path()
             .join(format!("{TEMP_PREFIX}{}", std::process::id()));
-        // 別プロセスが「今まさに書いている」物。消してはいけない。
         let other_fresh = dir.path().join(format!("{TEMP_PREFIX}999999"));
-        // 別プロセスが中断して置いていった物。消してよい。
         let other_stale = dir.path().join(format!("{TEMP_PREFIX}999998"));
         for p in [&keep_binary, &own, &other_fresh, &other_stale] {
             tokio::fs::write(p, b"x").await.unwrap();
@@ -1460,13 +1231,8 @@ notahash  yt-dlp_linux
         assert!(!other_stale.exists(), "十分に古い残骸は消す");
     }
 
-    // ---- 差し替え (rename) ----
-
     #[tokio::test]
     async fn replace_swaps_over_an_existing_destination() {
-        // `fs::rename` は既存ファイルを置き換える (Windows も
-        // MOVEFILE_REPLACE_EXISTING)。2 回目以降の更新で dest が既にあっても
-        // 落ちないことの裏付け。
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path().join("new");
         let dest = dir.path().join("yt-dlp");
@@ -1481,7 +1247,6 @@ notahash  yt-dlp_linux
 
     #[tokio::test]
     async fn replace_reports_the_last_error_after_retrying() {
-        // tmp が無い = 何度やっても失敗するケース。既存の dest は残ること。
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path().join("missing");
         let dest = dir.path().join("yt-dlp");
@@ -1501,7 +1266,6 @@ notahash  yt-dlp_linux
 
     #[tokio::test]
     async fn cleanup_on_missing_dir_is_noop() {
-        // 存在しないディレクトリでも panic しないこと。
         cleanup_temp_files(Path::new("/nonexistent/nndd-test-dir")).await;
     }
 
@@ -1519,8 +1283,6 @@ notahash  yt-dlp_linux
 
     #[tokio::test]
     async fn probe_version_reads_stub_output() {
-        // `--version` で版を吐くだけのスタブを作って読ませる。
-        // (実物の yt-dlp が無い CI でも経路を確かめられる)
         #[cfg(unix)]
         {
             let dir = tempfile::tempdir().unwrap();
@@ -1534,9 +1296,6 @@ notahash  yt-dlp_linux
         }
     }
 
-    // ---- ネットワーク経路 (mockito) ----
-
-    /// GitHub API のレスポンス断片。`assets` は実物と同じ形。
     fn api_release_body(tag: &str, base: &str) -> String {
         let asset = asset_name();
         format!(
@@ -1595,7 +1354,6 @@ notahash  yt-dlp_linux
     async fn falls_back_to_redirect_when_api_is_rate_limited() {
         let mut server = mockito::Server::new_async().await;
         let base = server.url();
-        // API が 403 (レート制限 / 組織のプロキシで遮断) を返すケース。
         let api = server
             .mock("GET", "/repos/yt-dlp/yt-dlp/releases/latest")
             .with_status(403)
@@ -1654,7 +1412,6 @@ notahash  yt-dlp_linux
             .await
             .unwrap_err()
             .to_string();
-        // 片方だけでなく両方の理由が出ること (切り分けできるように)。
         assert!(err.contains("500"), "{err}");
         assert!(err.contains("404"), "{err}");
     }
@@ -1667,11 +1424,9 @@ notahash  yt-dlp_linux
             .mock("GET", "/repos/yt-dlp/yt-dlp/releases/latest")
             .with_status(200)
             .with_header("content-type", "application/json")
-            // この OS 向けの単体バイナリが無いリリース。
             .with_body(r#"{"tag_name":"2026.08.19","assets":[{"name":"other.zip","browser_download_url":"http://x/other.zip"}]}"#)
             .create_async()
             .await;
-        // フォールバックも塞いでおく (API 側のエラーを確かめたいので)。
         let _redirect = server
             .mock(
                 "GET",
@@ -1694,7 +1449,7 @@ notahash  yt-dlp_linux
     async fn downloads_asset_with_progress_and_hash() {
         let mut server = mockito::Server::new_async().await;
         let base = server.url();
-        let payload = vec![0xABu8; 300 * 1024]; // 128 KiB 刻みの進捗を数回踏ませる
+        let payload = vec![0xABu8; 300 * 1024];
         let _m = server
             .mock("GET", "/dl/asset")
             .with_status(200)
@@ -1716,7 +1471,6 @@ notahash  yt-dlp_linux
         assert_eq!(got.bytes, payload.len() as u64);
         assert_eq!(got.sha256, hex_lower(&Sha256::digest(&payload)));
         assert_eq!(tokio::fs::read(&dest).await.unwrap(), payload);
-        // 最初は 0、最後は全量。単調非減少であること。
         assert_eq!(samples.first().map(|s| s.0), Some(0));
         assert_eq!(samples.last().map(|s| s.0), Some(payload.len() as u64));
         assert!(samples.windows(2).all(|w| w[0].0 <= w[1].0));
@@ -1741,7 +1495,6 @@ notahash  yt-dlp_linux
             .unwrap_err()
             .to_string();
         assert!(err.contains("404"), "{err}");
-        // 失敗時に空ファイルを作り置きしないこと。
         assert!(!dest.exists());
     }
 
@@ -1789,7 +1542,6 @@ notahash  yt-dlp_linux
             release_url: base.clone(),
             via: "test",
         };
-        // 取れないだけでは更新を止めない (照合をスキップして続行する契約)。
         assert!(client.expected_sha256(&release).await.is_none());
     }
 
@@ -1799,7 +1551,6 @@ notahash  yt-dlp_linux
         assert!(v.is_none());
         #[cfg(unix)]
         {
-            // 終了コード非 0 も None。
             let dir = tempfile::tempdir().unwrap();
             let p = dir.path().join("failing");
             tokio::fs::write(&p, "#!/bin/sh\nexit 1\n").await.unwrap();
