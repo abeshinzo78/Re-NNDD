@@ -437,7 +437,3 @@ export async function resetRawSetting(key: string): Promise<void> {
   await deleteSettingRaw(key);
   if (key === LS_THEME_KEY) syncThemeToLocalStorage(null);
 }
-
-export function listRawSettingKeys(): string[] {
-  return Object.keys(cache);
-}

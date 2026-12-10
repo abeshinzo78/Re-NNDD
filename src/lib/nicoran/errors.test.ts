@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AbortError,
   ExtractError,
-  FetchError,
   NicoRankingError,
   ParseError,
-  TimeoutError,
   ValidationError,
   describeError,
 } from './errors';
@@ -13,12 +10,9 @@ import {
 describe('error hierarchy', () => {
   it('all extend NicoRankingError and Error', () => {
     const instances = [
-      new FetchError('m'),
       new ExtractError('m', []),
       new ParseError('m'),
       new ValidationError('m', []),
-      new TimeoutError('m'),
-      new AbortError('m'),
     ];
     for (const inst of instances) {
       expect(inst).toBeInstanceOf(NicoRankingError);
@@ -31,17 +25,6 @@ describe('error hierarchy', () => {
     const cause = new Error('boom');
     const e = new NicoRankingError('outer', { cause });
     expect(e.cause).toBe(cause);
-  });
-
-  it('FetchError holds status/statusText', () => {
-    const e = new FetchError('hi', {
-      status: 503,
-      statusText: 'Service Unavailable',
-      url: 'http://x',
-    });
-    expect(e.status).toBe(503);
-    expect(e.statusText).toBe('Service Unavailable');
-    expect(e.url).toBe('http://x');
   });
 
   it('ValidationError holds zod issues', () => {

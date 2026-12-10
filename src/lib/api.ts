@@ -426,22 +426,6 @@ export async function startDownload(id: number): Promise<void> {
   await invoke('start_download', { id });
 }
 
-export type LibraryVideoItem = {
-  id: string;
-  title: string;
-  durationSec: number;
-  uploaderId: string | null;
-  uploaderName: string | null;
-  viewCount: number | null;
-  postedAt: number | null;
-  downloadedAt: number | null;
-  resolution: string | null;
-  thumbnailUrl: string | null;
-  localThumbnailPath: string | null;
-  localVideoPath: string | null;
-  tags: string[];
-};
-
 export type LocalPlayerCommentDto = {
   id: string;
   no: number;
@@ -499,10 +483,6 @@ export type LocalPlaybackPayload = {
   comments: LocalPlayerCommentDto[];
   isShort: boolean;
 };
-
-export async function listLibraryVideos(): Promise<LibraryVideoItem[]> {
-  return invoke<LibraryVideoItem[]>('list_library_videos');
-}
 
 export type LibraryQueryParams = {
   q?: string;
@@ -675,11 +655,7 @@ export async function remuxLocalVideo(videoId: string): Promise<string> {
   return invoke<string>('remux_local_video', { videoId });
 }
 
-export { runBurnInExport, type BurnInExportOptions, type BurnInResult } from './burnin/browser';
-
-export async function readLocalFile(path: string): Promise<ArrayBuffer> {
-  return invoke<ArrayBuffer>('read_local_file', { path });
-}
+export { runBurnInExport } from './burnin/browser';
 
 export async function localVideoUrl(videoId: string): Promise<string> {
   return invoke<string>('local_video_url', { videoId });
@@ -706,111 +682,6 @@ export async function setSettingRaw(key: string, value: string): Promise<void> {
 
 export async function deleteSettingRaw(key: string): Promise<void> {
   await invoke('delete_setting', { key });
-}
-
-export type Playlist = {
-  id: number;
-  name: string;
-  parentId: number | null;
-  source: string;
-  sourceOfficialId: string | null;
-  importedAt: number | null;
-  createdAt: number;
-  updatedAt: number;
-  itemCount: number;
-};
-
-export type PlaylistItem = {
-  playlistId: number;
-  videoId: string;
-  position: number;
-  addedAt: number;
-  note: string | null;
-  title: string | null;
-  thumbnailUrl: string | null;
-  durationSec: number | null;
-};
-
-export async function listPlaylists(): Promise<Playlist[]> {
-  return invoke<Playlist[]>('list_playlists');
-}
-
-export async function createPlaylist(name: string, parentId?: number | null): Promise<Playlist> {
-  return invoke<Playlist>('create_playlist', { name, parentId: parentId ?? null });
-}
-
-export async function updatePlaylist(
-  id: number,
-  name: string,
-  parentId?: number | null,
-): Promise<Playlist> {
-  return invoke<Playlist>('update_playlist', { id, name, parentId: parentId ?? null });
-}
-
-export async function deletePlaylist(id: number): Promise<boolean> {
-  return invoke<boolean>('delete_playlist', { id });
-}
-
-export async function listPlaylistItems(playlistId: number): Promise<PlaylistItem[]> {
-  return invoke<PlaylistItem[]>('list_playlist_items', { playlistId });
-}
-
-export async function addPlaylistItem(
-  playlistId: number,
-  videoId: string,
-  position?: number | null,
-  note?: string | null,
-): Promise<PlaylistItem> {
-  return invoke<PlaylistItem>('add_playlist_item', {
-    playlistId,
-    videoId,
-    position: position ?? null,
-    note: note ?? null,
-  });
-}
-
-export async function removePlaylistItem(playlistId: number, videoId: string): Promise<boolean> {
-  return invoke<boolean>('remove_playlist_item', { playlistId, videoId });
-}
-
-export type PlayHistoryItem = {
-  id: number;
-  videoId: string;
-  playedAt: number;
-  durationPlayedSec: number;
-  positionAtCloseSec: number | null;
-  title: string | null;
-  thumbnailUrl: string | null;
-  durationSec: number | null;
-  isShort: boolean;
-};
-
-export async function recordPlayback(
-  videoId: string,
-  durationPlayedSec: number,
-  positionAtCloseSec?: number | null,
-): Promise<PlayHistoryItem> {
-  return invoke<PlayHistoryItem>('record_playback', {
-    videoId,
-    durationPlayedSec,
-    positionAtCloseSec: positionAtCloseSec ?? null,
-  });
-}
-
-export async function listPlayHistory(
-  offset?: number,
-  limit?: number,
-  isShort?: boolean | null,
-): Promise<PlayHistoryItem[]> {
-  return invoke<PlayHistoryItem[]>('list_play_history', {
-    offset: offset ?? 0,
-    limit: limit ?? 50,
-    isShort: isShort ?? null,
-  });
-}
-
-export async function deletePlayHistoryItem(id: number): Promise<boolean> {
-  return invoke<boolean>('delete_play_history_item', { id });
 }
 
 export type BinarySource = 'managed' | 'bundled' | 'sidecar' | 'system_path' | 'not_found';

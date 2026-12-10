@@ -111,14 +111,3 @@ export async function fetchTagsBulk(
   persistLs();
   return result;
 }
-
-export function clearTagCache(): void {
-  memCache.clear();
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(LS_KEY);
-    } catch {
-      // ignore
-    }
-  }
-}

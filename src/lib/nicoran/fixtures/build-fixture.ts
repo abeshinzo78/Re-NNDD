@@ -1,5 +1,3 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-
 function htmlEscape(input: string): string {
   return input
     .replace(/&/g, '&amp;')
@@ -140,20 +138,4 @@ ${meta}
 <div id="app">noop</div>
 </body>
 </html>`;
-}
-
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/') ?? ''}`) {
-  const out = process.argv[2];
-  if (out === undefined) {
-    process.stderr.write('usage: build-fixture <out.html>\n');
-    process.exit(1);
-  }
-  const html = buildFixtureHtml({
-    featuredKey: '4eet3ca4',
-    label: 'ゲーム',
-    term: 'hour',
-    itemCount: 5,
-  });
-  writeFileSync(out, html, 'utf8');
-  process.stdout.write(`wrote ${out} (${readFileSync(out).length} bytes)\n`);
 }

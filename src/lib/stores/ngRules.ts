@@ -12,8 +12,6 @@ export type NgTargetType =
 
 export type NgMatchMode = 'exact' | 'partial' | 'regex';
 
-export type NgScope = 'ranking' | 'search' | 'comment';
-
 export type NgTagKind = 'lock' | 'user' | 'both';
 
 export type NgRule = {
@@ -223,30 +221,6 @@ export function isValidRegex(src: string): boolean {
   } catch {
     return false;
   }
-}
-
-const pendingHits = new Map<string, number>();
-let flushTimer: ReturnType<typeof setTimeout> | null = null;
-export function recordHit(id: string) {
-  pendingHits.set(id, (pendingHits.get(id) ?? 0) + 1);
-  if (flushTimer) return;
-  flushTimer = setTimeout(() => {
-    flushTimer = null;
-    if (pendingHits.size === 0) return;
-    const list = read();
-    let dirty = false;
-    const now = Date.now();
-    for (const r of list) {
-      const inc = pendingHits.get(r.id);
-      if (inc) {
-        r.hitCount += inc;
-        r.lastHitAt = now;
-        dirty = true;
-      }
-    }
-    pendingHits.clear();
-    if (dirty) write(list);
-  }, 1000);
 }
 
 export type SearchHitLike = {
