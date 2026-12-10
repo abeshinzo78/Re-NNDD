@@ -45,8 +45,6 @@ pub struct BurnInSession {
     pub output_path: PathBuf,
     pub width: u32,
     pub height: u32,
-    pub fps: u32,
-    pub total_frames: u64,
     pub fed: u64,
 }
 
@@ -198,7 +196,6 @@ pub async fn spawn_session(
     height: u32,
     fps: u32,
     opacity: f64,
-    total_frames: u64,
 ) -> Result<BurnInSession, ApiError> {
     let ff = tools::ffmpeg(app);
     if matches!(ff.source, tools::BinarySource::NotFound) {
@@ -301,8 +298,6 @@ pub async fn spawn_session(
         output_path: output.to_path_buf(),
         width,
         height,
-        fps,
-        total_frames,
         fed: 0,
     })
 }
@@ -435,8 +430,6 @@ mod tests {
             output_path: std::path::PathBuf::from("/tmp/burnin-test-output.mp4"),
             width: 2,
             height: 2,
-            fps: 30,
-            total_frames: 0,
             fed: 0,
         }
     }

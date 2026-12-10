@@ -73,19 +73,6 @@ pub fn ingest_downloaded(
     Ok(snapshot_id)
 }
 
-pub fn set_video_path(
-    conn: &Connection,
-    video_id: &str,
-    relative_path: Option<&str>,
-) -> Result<usize, LibraryError> {
-    let now = now_unix();
-    Ok(conn.execute(
-        "UPDATE videos SET video_path = ?1, downloaded_at = COALESCE(downloaded_at, ?2) \
-         WHERE id = ?3",
-        params![relative_path, now, video_id],
-    )?)
-}
-
 pub fn get_video(conn: &Connection, video_id: &str) -> Result<Option<VideoRecord>, LibraryError> {
     let row = conn
         .query_row(
@@ -490,26 +477,6 @@ mod tests {
         let stored = get_video(&conn, "sm9").unwrap().unwrap();
         assert_eq!(stored.title, "新タイトル");
         assert_eq!(stored.view_count, Some(99999));
-    }
-
-    #[test]
-    fn set_video_path_updates_existing_row() {
-        let mut conn = setup();
-        let mut v = sample_video();
-        v.video_path = None;
-        ingest_downloaded(
-            &mut conn,
-            &IngestPayload {
-                video: &v,
-                tags: &[],
-                comments: &[],
-            },
-        )
-        .unwrap();
-
-        set_video_path(&conn, "sm9", Some("videos/sm9/video.mp4")).unwrap();
-        let stored = get_video(&conn, "sm9").unwrap().unwrap();
-        assert_eq!(stored.video_path.as_deref(), Some("videos/sm9/video.mp4"));
     }
 
     #[test]

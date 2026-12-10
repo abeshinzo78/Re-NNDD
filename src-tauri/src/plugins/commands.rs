@@ -103,16 +103,6 @@ pub async fn plugin_list_installed(
 }
 
 #[tauri::command]
-pub async fn plugin_get_manifest(
-    id: String,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<Option<PluginManifest>> {
-    let conn = library.lock().await;
-    let row = registry::get(&conn, &id).map_err(AppError::from)?;
-    Ok(row.and_then(|r| PluginManifest::parse_and_validate(&r.manifest_json, None).ok()))
-}
-
-#[tauri::command]
 pub async fn plugin_install_from_zip(
     path: String,
     replace: bool,

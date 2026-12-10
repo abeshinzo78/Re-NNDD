@@ -319,20 +319,6 @@ pub struct QualityCandidate {
 #[async_trait]
 pub trait WatchApi: Send + Sync {
     async fn fetch_watch_page(&self, video_id: &str) -> Result<WatchPageData, ApiError>;
-    async fn fetch_hls(
-        &self,
-        video_id: &str,
-        access_right_key: &str,
-        video_track: &str,
-        audio_track: &str,
-    ) -> Result<HlsAccessRights, ApiError>;
-    async fn fetch_hls_outputs(
-        &self,
-        video_id: &str,
-        access_right_key: &str,
-        action_track_id: Option<&str>,
-        outputs: &[(String, String)],
-    ) -> Result<HlsAccessRights, ApiError>;
 }
 
 pub struct NiconicoWatchClient {
@@ -351,16 +337,6 @@ enum LazyFailure {
 impl NiconicoWatchClient {
     pub fn new(session: std::sync::Arc<SessionStore>) -> Result<Self, ApiError> {
         Self::with_endpoints(WATCH_URL_BASE, NVAPI_BASE, session)
-    }
-
-    pub fn with_bases(
-        watch_base: &str,
-        hls_base: &str,
-        session: std::sync::Arc<SessionStore>,
-    ) -> Result<Self, ApiError> {
-        let trimmed = hls_base.trim_end_matches('/');
-        let nvapi_base = trimmed.strip_suffix("/v1/watch").unwrap_or(trimmed);
-        Self::build(watch_base, hls_base, nvapi_base, session)
     }
 
     pub fn with_endpoints(
@@ -881,39 +857,6 @@ impl WatchApi for NiconicoWatchClient {
         }
 
         parse_watch_html(&body)
-    }
-
-    async fn fetch_hls(
-        &self,
-        video_id: &str,
-        access_right_key: &str,
-        video_track: &str,
-        audio_track: &str,
-    ) -> Result<HlsAccessRights, ApiError> {
-        self.fetch_hls_outputs(
-            video_id,
-            access_right_key,
-            None,
-            &[(video_track.to_string(), audio_track.to_string())],
-        )
-        .await
-    }
-
-    async fn fetch_hls_outputs(
-        &self,
-        video_id: &str,
-        access_right_key: &str,
-        action_track_id: Option<&str>,
-        outputs: &[(String, String)],
-    ) -> Result<HlsAccessRights, ApiError> {
-        self.request_access_rights(
-            video_id,
-            access_right_key,
-            action_track_id,
-            outputs,
-            self.session.is_set(),
-        )
-        .await
     }
 }
 
@@ -1672,19 +1615,6 @@ pub fn quality_candidates(domand: &DomandSetup) -> Vec<QualityCandidate> {
     candidates
 }
 
-pub fn pick_best_quality(domand: &DomandSetup) -> Option<(String, String, Option<String>)> {
-    quality_candidates(domand)
-        .into_iter()
-        .next()
-        .map(|candidate| {
-            (
-                candidate.video_track,
-                candidate.audio_track,
-                candidate.label,
-            )
-        })
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -1839,28 +1769,28 @@ mod tests {
     }
 
     #[test]
-    fn pick_best_quality_picks_highest() {
+    fn quality_candidates_put_the_highest_first() {
         let html = build_fixture();
         let data = parse_watch_html(&html).unwrap();
         let domand = data.domand.unwrap();
-        let (vid, aud, label) = pick_best_quality(&domand).unwrap();
-        assert_eq!(vid, "video-h264-720p");
-        assert_eq!(aud, "audio-aac-128kbps");
-        assert_eq!(label.as_deref(), Some("720p"));
+        let best = quality_candidates(&domand).into_iter().next().unwrap();
+        assert_eq!(best.video_track, "video-h264-720p");
+        assert_eq!(best.audio_track, "audio-aac-128kbps");
+        assert_eq!(best.label.as_deref(), Some("720p"));
     }
 
     #[test]
-    fn pick_best_quality_respects_access_right_key() {
+    fn quality_candidates_respect_the_access_right_key() {
         let html = build_fixture().replace(
             "eyJ2IjpbInZpZGVvLWgyNjQtNzIwcCJdLCJhIjpbImF1ZGlvLWFhYy0xMjhrYnBzIl19",
             "eyJ2IjpbInZpZGVvLWgyNjQtMzYwcCJdLCJhIjpbImF1ZGlvLWFhYy0xMjhrYnBzIl19",
         );
         let data = parse_watch_html(&html).unwrap();
         let domand = data.domand.unwrap();
-        let (vid, aud, label) = pick_best_quality(&domand).unwrap();
-        assert_eq!(vid, "video-h264-360p");
-        assert_eq!(aud, "audio-aac-128kbps");
-        assert_eq!(label.as_deref(), Some("360p"));
+        let best = quality_candidates(&domand).into_iter().next().unwrap();
+        assert_eq!(best.video_track, "video-h264-360p");
+        assert_eq!(best.audio_track, "audio-aac-128kbps");
+        assert_eq!(best.label.as_deref(), Some("360p"));
     }
 
     #[test]
@@ -1920,8 +1850,11 @@ mod tests {
         let domand = data.domand.expect("domand");
         assert!(!domand.videos.is_empty());
         assert!(!domand.audios.is_empty());
-        let best = pick_best_quality(&domand).expect("a playable pair");
-        assert_eq!(best.0, "video-h264-360p");
+        let best = quality_candidates(&domand)
+            .into_iter()
+            .next()
+            .expect("a playable pair");
+        assert_eq!(best.video_track, "video-h264-360p");
 
         let nv = data.nv_comment.expect("nvComment");
         assert_eq!(nv.server, "https://public.nvcomment.nicovideo.jp");

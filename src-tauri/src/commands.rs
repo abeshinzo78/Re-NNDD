@@ -761,11 +761,6 @@ pub async fn fetch_contents_tree(
     client.fetch(&video_id).await.map_err(AppError::from)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FetchCommentsPayload {
-    pub nv_comment: NvCommentSetup,
-}
-
 #[tauri::command]
 pub async fn fetch_video_comments(
     nv_comment: NvCommentSetup,
@@ -2284,32 +2279,6 @@ pub fn local_audio_url(video_id: String, server: State<'_, LocalServer>) -> Resu
 }
 
 #[tauri::command]
-pub async fn read_local_file(path: String, app: tauri::AppHandle) -> Result<tauri::ipc::Response> {
-    use tauri::Manager;
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Other(format!("app_data_dir: {e}")))?;
-    let abs = std::path::PathBuf::from(&path);
-    let canonical = abs
-        .canonicalize()
-        .map_err(|e| AppError::Other(format!("canonicalize {}: {e}", abs.display())))?;
-    let canonical_root = app_data_dir
-        .canonicalize()
-        .map_err(|e| AppError::Other(format!("canonicalize app_data_dir: {e}")))?;
-    if !canonical.starts_with(&canonical_root) {
-        return Err(AppError::Other(format!(
-            "path {} is outside app_data_dir",
-            canonical.display()
-        )));
-    }
-    let bytes = tokio::fs::read(&canonical)
-        .await
-        .map_err(|e| AppError::Other(format!("read {}: {e}", canonical.display())))?;
-    Ok(tauri::ipc::Response::new(bytes))
-}
-
-#[tauri::command]
 pub async fn remux_local_video(video_id: String, app: tauri::AppHandle) -> Result<String> {
     use tauri::Manager;
     validate_video_id(&video_id)?;
@@ -2400,119 +2369,6 @@ pub async fn extract_online_frame(
     let png =
         crate::downloader::ffmpeg::extract_frame_from_url(Some(&app), &hls_url, seek_sec).await;
     Ok(png.map(|b| BASE64.encode(b)))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LibraryVideoItem {
-    pub id: String,
-    pub title: String,
-    pub duration_sec: i64,
-    pub uploader_id: Option<String>,
-    pub uploader_name: Option<String>,
-    pub view_count: Option<i64>,
-    pub posted_at: Option<i64>,
-    pub downloaded_at: Option<i64>,
-    pub resolution: Option<String>,
-    pub thumbnail_url: Option<String>,
-    pub local_thumbnail_path: Option<String>,
-    pub local_video_path: Option<String>,
-    pub tags: Vec<String>,
-}
-
-#[tauri::command]
-pub async fn list_library_videos(
-    library: State<'_, Arc<LibraryHandle>>,
-    app: tauri::AppHandle,
-) -> Result<Vec<LibraryVideoItem>> {
-    use tauri::Manager;
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Other(format!("app_data_dir: {e}")))?;
-
-    let conn = library.lock().await;
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, title, duration_sec, uploader_id, uploader_name, \
-                    view_count, posted_at, downloaded_at, thumbnail_url, video_path, resolution \
-             FROM videos \
-             WHERE video_path IS NOT NULL \
-             ORDER BY downloaded_at DESC, id DESC",
-        )
-        .map_err(|e| AppError::Other(format!("prepare videos: {e}")))?;
-    let mut items: Vec<LibraryVideoItem> = stmt
-        .query_map([], |row| {
-            let id: String = row.get(0)?;
-            let video_path: Option<String> = row.get(9)?;
-            let resolution: Option<String> = row.get(10)?;
-            let local_video_abs = video_path
-                .as_deref()
-                .map(|p| app_data_dir.join(p).to_string_lossy().into_owned());
-            let local_thumb_abs = {
-                let p = app_data_dir.join("videos").join(&id).join("thumbnail.jpg");
-                if p.exists() {
-                    Some(p.to_string_lossy().into_owned())
-                } else {
-                    None
-                }
-            };
-            Ok(LibraryVideoItem {
-                id,
-                title: row.get(1)?,
-                duration_sec: row.get(2)?,
-                uploader_id: row.get(3)?,
-                uploader_name: row.get(4)?,
-                view_count: row.get(5)?,
-                posted_at: row.get(6)?,
-                downloaded_at: row.get(7)?,
-                resolution,
-                thumbnail_url: row.get(8)?,
-                local_thumbnail_path: local_thumb_abs,
-                local_video_path: local_video_abs,
-                tags: Vec::new(),
-            })
-        })
-        .map_err(|e| AppError::Other(format!("query videos: {e}")))?
-        .filter_map(|r| r.ok())
-        .filter(|item| {
-            item.local_video_path
-                .as_deref()
-                .map(|p| std::path::Path::new(p).exists())
-                .unwrap_or(false)
-        })
-        .collect();
-
-    let ids: Vec<&str> = items.iter().map(|v| v.id.as_str()).collect();
-    if !ids.is_empty() {
-        let placeholders = std::iter::repeat_n("?", ids.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!(
-            "SELECT DISTINCT video_id, name FROM tags WHERE video_id IN ({placeholders}) \
-             ORDER BY video_id, name"
-        );
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| AppError::Other(format!("prepare tags: {e}")))?;
-        let mut by_video: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| AppError::Other(format!("query tags: {e}")))?;
-        for r in rows.flatten() {
-            by_video.entry(r.0).or_default().push(r.1);
-        }
-        for item in items.iter_mut() {
-            if let Some(t) = by_video.remove(&item.id) {
-                item.tags = t;
-            }
-        }
-    }
-
-    Ok(items)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3016,7 +2872,6 @@ pub async fn burnin_start(
         out_h,
         fps,
         opacity,
-        total_frames,
     )
     .await
     .map_err(AppError::from)?;
@@ -3246,64 +3101,6 @@ impl From<query::UploaderInfo> for UploaderInfoDto {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlaylistDto {
-    pub id: i64,
-    pub name: String,
-    pub parent_id: Option<i64>,
-    pub source: String,
-    pub source_official_id: Option<String>,
-    pub imported_at: Option<i64>,
-    pub created_at: i64,
-    pub updated_at: i64,
-    pub item_count: i64,
-}
-
-impl From<crate::library::playlists::Playlist> for PlaylistDto {
-    fn from(p: crate::library::playlists::Playlist) -> Self {
-        Self {
-            id: p.id,
-            name: p.name,
-            parent_id: p.parent_id,
-            source: p.source,
-            source_official_id: p.source_official_id,
-            imported_at: p.imported_at,
-            created_at: p.created_at,
-            updated_at: p.updated_at,
-            item_count: p.item_count,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlaylistItemDto {
-    pub playlist_id: i64,
-    pub video_id: String,
-    pub position: i64,
-    pub added_at: i64,
-    pub note: Option<String>,
-    pub title: Option<String>,
-    pub thumbnail_url: Option<String>,
-    pub duration_sec: Option<i64>,
-}
-
-impl From<crate::library::playlists::PlaylistItem> for PlaylistItemDto {
-    fn from(i: crate::library::playlists::PlaylistItem) -> Self {
-        Self {
-            playlist_id: i.playlist_id,
-            video_id: i.video_id,
-            position: i.position,
-            added_at: i.added_at,
-            note: i.note,
-            title: i.title,
-            thumbnail_url: i.thumbnail_url,
-            duration_sec: i.duration_sec,
-        }
-    }
-}
-
 #[tauri::command]
 pub async fn list_library_uploaders(
     limit: Option<u32>,
@@ -3312,161 +3109,6 @@ pub async fn list_library_uploaders(
     let conn = library.lock().await;
     let uploaders = query::list_uploaders(&conn, limit.unwrap_or(50)).map_err(AppError::from)?;
     Ok(uploaders.into_iter().map(Into::into).collect())
-}
-
-#[tauri::command]
-pub async fn list_playlists(library: State<'_, Arc<LibraryHandle>>) -> Result<Vec<PlaylistDto>> {
-    let conn = library.lock().await;
-    let playlists = crate::library::playlists::list_playlists(&conn).map_err(AppError::from)?;
-    Ok(playlists.into_iter().map(Into::into).collect())
-}
-
-#[tauri::command]
-pub async fn create_playlist(
-    name: String,
-    parent_id: Option<i64>,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<PlaylistDto> {
-    let conn = library.lock().await;
-    let playlist = crate::library::playlists::create_playlist(&conn, &name, parent_id)
-        .map_err(AppError::from)?;
-    Ok(playlist.into())
-}
-
-#[tauri::command]
-pub async fn update_playlist(
-    id: i64,
-    name: String,
-    parent_id: Option<i64>,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<PlaylistDto> {
-    let conn = library.lock().await;
-    let playlist = crate::library::playlists::update_playlist(&conn, id, &name, parent_id)
-        .map_err(AppError::from)?;
-    Ok(playlist.into())
-}
-
-#[tauri::command]
-pub async fn delete_playlist(id: i64, library: State<'_, Arc<LibraryHandle>>) -> Result<bool> {
-    let conn = library.lock().await;
-    crate::library::playlists::delete_playlist(&conn, id).map_err(AppError::from)
-}
-
-#[tauri::command]
-pub async fn list_playlist_items(
-    playlist_id: i64,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<Vec<PlaylistItemDto>> {
-    let conn = library.lock().await;
-    let items = crate::library::playlists::list_playlist_items(&conn, playlist_id)
-        .map_err(AppError::from)?;
-    Ok(items.into_iter().map(Into::into).collect())
-}
-
-#[tauri::command]
-pub async fn add_playlist_item(
-    playlist_id: i64,
-    video_id: String,
-    position: Option<i64>,
-    note: Option<String>,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<PlaylistItemDto> {
-    let conn = library.lock().await;
-    let item = crate::library::playlists::add_playlist_item(
-        &conn,
-        playlist_id,
-        &video_id,
-        position,
-        note.as_deref(),
-    )
-    .map_err(AppError::from)?;
-    Ok(item.into())
-}
-
-#[tauri::command]
-pub async fn remove_playlist_item(
-    playlist_id: i64,
-    video_id: String,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<bool> {
-    let conn = library.lock().await;
-    crate::library::playlists::remove_playlist_item(&conn, playlist_id, &video_id)
-        .map_err(AppError::from)
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlayHistoryItemDto {
-    pub id: i64,
-    pub video_id: String,
-    pub played_at: i64,
-    pub duration_played_sec: f64,
-    pub position_at_close_sec: Option<f64>,
-    pub title: Option<String>,
-    pub thumbnail_url: Option<String>,
-    pub duration_sec: Option<i64>,
-    pub is_short: bool,
-}
-
-impl From<crate::library::history::PlayHistoryItem> for PlayHistoryItemDto {
-    fn from(i: crate::library::history::PlayHistoryItem) -> Self {
-        Self {
-            id: i.id,
-            video_id: i.video_id,
-            played_at: i.played_at,
-            duration_played_sec: i.duration_played_sec,
-            position_at_close_sec: i.position_at_close_sec,
-            title: i.title,
-            thumbnail_url: i.thumbnail_url,
-            duration_sec: i.duration_sec,
-            is_short: i.is_short,
-        }
-    }
-}
-
-#[tauri::command]
-pub async fn record_playback(
-    video_id: String,
-    duration_played_sec: f64,
-    position_at_close_sec: Option<f64>,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<PlayHistoryItemDto> {
-    let conn = library.lock().await;
-    let item = crate::library::history::record_playback(
-        &conn,
-        &video_id,
-        duration_played_sec,
-        position_at_close_sec,
-    )
-    .map_err(AppError::from)?;
-    Ok(item.into())
-}
-
-#[tauri::command]
-pub async fn list_play_history(
-    offset: Option<u32>,
-    limit: Option<u32>,
-    is_short: Option<bool>,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<Vec<PlayHistoryItemDto>> {
-    let conn = library.lock().await;
-    let items = crate::library::history::list_play_history(
-        &conn,
-        offset.unwrap_or(0),
-        limit.unwrap_or(50),
-        is_short,
-    )
-    .map_err(AppError::from)?;
-    Ok(items.into_iter().map(Into::into).collect())
-}
-
-#[tauri::command]
-pub async fn delete_play_history_item(
-    id: i64,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<bool> {
-    let conn = library.lock().await;
-    crate::library::history::delete_play_history_item(&conn, id).map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -3925,38 +3567,6 @@ fn parse_short_ranking_item(v: serde_json::Value) -> Option<ShortRankingItem> {
         thumbnail,
         owner,
     })
-}
-
-#[tauri::command]
-pub async fn fetch_video_html(
-    video_id: String,
-    store: State<'_, Arc<SessionStore>>,
-) -> Result<String> {
-    validate_video_id(&video_id)?;
-
-    let url = format!("https://www.nicovideo.jp/watch/{video_id}");
-    let client = build_nv_client()?;
-
-    let mut req = client
-        .get(&url)
-        .header(header::ACCEPT, "text/html,application/xhtml+xml")
-        .header(header::ACCEPT_LANGUAGE, "ja,en-US;q=0.9,en;q=0.8");
-    if let Some(cookie) = store.cookie_header() {
-        req = req.header(header::COOKIE, cookie);
-    }
-
-    let resp = req.send().await.map_err(crate::error::ApiError::from)?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(AppError::Other(format!(
-            "動画ページ取得エラー ({status}): {url}"
-        )));
-    }
-
-    let html = resp.text().await.map_err(crate::error::ApiError::from)?;
-    tracing::debug!(%video_id, size = html.len(), "watch HTML fetched");
-    Ok(html)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

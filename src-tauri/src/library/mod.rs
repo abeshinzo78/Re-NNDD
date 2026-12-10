@@ -1,6 +1,4 @@
 pub mod db;
-pub mod history;
-pub mod playlists;
 pub mod query;
 pub mod queue;
 pub mod schema;

@@ -79,13 +79,6 @@ pub fn list_all(conn: &Connection) -> Result<Vec<DownloadQueueItem>, LibraryErro
     select_queue_rows(conn, "ORDER BY id DESC")
 }
 
-pub fn list_pending(conn: &Connection) -> Result<Vec<DownloadQueueItem>, LibraryError> {
-    select_queue_rows(
-        conn,
-        "WHERE status = 'pending' ORDER BY COALESCE(scheduled_at, 0) ASC, id ASC",
-    )
-}
-
 pub fn mark_status(conn: &Connection, id: i64, status: &str) -> Result<usize, LibraryError> {
     let now = now_unix();
     let updated = match status {
@@ -126,13 +119,6 @@ pub fn mark_error(conn: &Connection, id: i64, message: &str) -> Result<usize, Li
     Ok(updated)
 }
 
-pub fn increment_retry(conn: &Connection, id: i64) -> Result<usize, LibraryError> {
-    Ok(conn.execute(
-        "UPDATE download_queue SET retry_count = retry_count + 1 WHERE id = ?1",
-        params![id],
-    )?)
-}
-
 pub fn cancel(conn: &Connection, id: i64) -> Result<usize, LibraryError> {
     Ok(conn.execute("DELETE FROM download_queue WHERE id = ?1", params![id])?)
 }
@@ -160,12 +146,6 @@ mod tests {
     fn list_all_on_empty_db_is_empty() {
         let conn = setup();
         assert!(list_all(&conn).unwrap().is_empty());
-    }
-
-    #[test]
-    fn list_pending_on_empty_db_is_empty() {
-        let conn = setup();
-        assert!(list_pending(&conn).unwrap().is_empty());
     }
 
     #[test]
@@ -265,21 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn list_pending_returns_pending_only_in_schedule_order() {
-        let conn = setup();
-        let a = enqueue(&conn, "sm1", Some(200)).unwrap();
-        let b = enqueue(&conn, "sm2", Some(100)).unwrap();
-        let c = enqueue(&conn, "sm3", None).unwrap();
-        let d = enqueue(&conn, "sm4", Some(300)).unwrap();
-        mark_status(&conn, d.id, "done").unwrap();
-        mark_status(&conn, a.id, "paused").unwrap();
-
-        let pending = list_pending(&conn).unwrap();
-        let ids: Vec<i64> = pending.iter().map(|i| i.id).collect();
-        assert_eq!(ids, vec![c.id, b.id]);
-    }
-
-    #[test]
     fn clear_finished_only_removes_done_or_error_rows() {
         let conn = setup();
         let pending = enqueue(&conn, "sm1", None).unwrap();
@@ -302,14 +267,5 @@ mod tests {
         assert_eq!(update_progress(&conn, 9999, 0.5).unwrap(), 0);
         assert_eq!(mark_error(&conn, 9999, "x").unwrap(), 0);
         assert_eq!(cancel(&conn, 9999).unwrap(), 0);
-    }
-
-    #[test]
-    fn increment_retry_bumps_count() {
-        let conn = setup();
-        let item = enqueue(&conn, "sm9", None).unwrap();
-        increment_retry(&conn, item.id).unwrap();
-        increment_retry(&conn, item.id).unwrap();
-        assert_eq!(get_by_id(&conn, item.id).unwrap().unwrap().retry_count, 2);
     }
 }

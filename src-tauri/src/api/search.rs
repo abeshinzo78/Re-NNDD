@@ -31,7 +31,6 @@ pub trait SearchApi: Send + Sync {
 pub struct SnapshotSearchClient {
     http: reqwest::Client,
     base_url: Url,
-    user_agent: String,
 }
 
 impl SnapshotSearchClient {
@@ -43,15 +42,7 @@ impl SnapshotSearchClient {
     pub fn with_base_url(base_url: &str, user_agent: &str) -> Result<Self, ApiError> {
         let base_url = Url::parse(base_url)?;
         let http = reqwest::Client::builder().user_agent(user_agent).build()?;
-        Ok(Self {
-            http,
-            base_url,
-            user_agent: user_agent.to_string(),
-        })
-    }
-
-    pub fn user_agent(&self) -> &str {
-        &self.user_agent
+        Ok(Self { http, base_url })
     }
 
     fn build_url(&self, query: &SearchQuery) -> Result<Url, ApiError> {

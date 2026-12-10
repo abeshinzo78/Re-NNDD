@@ -16,54 +16,6 @@ pub struct YtdlpResult {
     pub description_path: Option<PathBuf>,
 }
 
-pub async fn is_available(app: Option<&tauri::AppHandle>) -> bool {
-    let r = tools::ytdlp(app);
-    if matches!(r.source, tools::BinarySource::NotFound) {
-        return false;
-    }
-    tools::tokio_command(&r.command)
-        .arg("--version")
-        .output()
-        .await
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-pub async fn download<F>(
-    app: Option<&tauri::AppHandle>,
-    url: &str,
-    output_dir: &Path,
-    extra_cookie: Option<String>,
-    mut on_progress: F,
-) -> Result<YtdlpResult, ApiError>
-where
-    F: FnMut(f64) + Send,
-{
-    download_inner(app, url, output_dir, extra_cookie, &mut on_progress, None).await
-}
-
-pub async fn download_with_cancel<F>(
-    app: Option<&tauri::AppHandle>,
-    url: &str,
-    output_dir: &Path,
-    extra_cookie: Option<String>,
-    mut on_progress: F,
-    cancel: watch::Receiver<bool>,
-) -> Result<YtdlpResult, ApiError>
-where
-    F: FnMut(f64) + Send,
-{
-    download_inner(
-        app,
-        url,
-        output_dir,
-        extra_cookie,
-        &mut on_progress,
-        Some(cancel),
-    )
-    .await
-}
-
 const YTDLP_STATIC_ARGS: &[&str] = &[
     "--no-warnings",
     "--newline",
@@ -89,13 +41,13 @@ const YTDLP_STATIC_ARGS: &[&str] = &[
     "nndd-progress:%(progress._percent_str)s",
 ];
 
-async fn download_inner<F>(
+pub async fn download_with_cancel<F>(
     app: Option<&tauri::AppHandle>,
     url: &str,
     output_dir: &Path,
     extra_cookie: Option<String>,
-    on_progress: &mut F,
-    mut cancel: Option<watch::Receiver<bool>>,
+    mut on_progress: F,
+    mut cancel: watch::Receiver<bool>,
 ) -> Result<YtdlpResult, ApiError>
 where
     F: FnMut(f64) + Send,
@@ -191,13 +143,8 @@ where
             status = child.wait() => {
                 break status.map_err(|e| ApiError::Downloader(format!("yt-dlp wait failed: {e}")))?;
             }
-            changed = async {
-                match cancel.as_mut() {
-                    Some(rx) => rx.changed().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if changed.is_ok() && cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
+            changed = cancel.changed() => {
+                if changed.is_ok() && *cancel.borrow() {
                     if let Some(pid) = child.id() {
                         kill_process_tree(pid);
                     }
