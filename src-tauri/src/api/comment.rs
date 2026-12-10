@@ -6,15 +6,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::auth::SessionStore;
+use crate::api::nvapi::{self, FRONTEND_ID, FRONTEND_VERSION};
 use crate::api::video::NvCommentSetup;
 use crate::error::ApiError;
+use crate::util::json::json_value_as_id_string;
 
-const FRONTEND_ID: &str = "6";
-const FRONTEND_VERSION: &str = "0";
-const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
-    (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const INTERACTIVE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 
@@ -63,12 +60,7 @@ pub struct ThreadsClient {
 
 impl ThreadsClient {
     pub fn new(session: std::sync::Arc<SessionStore>) -> Result<Self, ApiError> {
-        let http = reqwest::Client::builder()
-            .user_agent(BROWSER_UA)
-            .gzip(true)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .build()?;
+        let http = nvapi::build_http_with_timeouts(nvapi::CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
         Ok(Self { http, session })
     }
 
@@ -112,15 +104,13 @@ impl ThreadsClient {
             "additionals": {},
         });
 
-        let mut request = self
+        let request = self
             .http
             .post(&url)
             .header(header::CONTENT_TYPE, "application/json")
             .header("x-frontend-id", FRONTEND_ID)
             .header("x-frontend-version", FRONTEND_VERSION);
-        if let Some(cookie) = self.session.cookie_header() {
-            request = request.header(header::COOKIE, cookie);
-        }
+        let request = nvapi::with_cookie(request, self.session.cookie_header());
 
         let response = request.json(&body).send().await?;
         let status = response.status();
@@ -212,11 +202,7 @@ fn parse_comment(c: &Value, fork: &str, is_owner: bool) -> Option<Comment> {
         .unwrap_or_default();
     let mail = commands.join(" ");
 
-    let user_id = c.get("userId").and_then(|v| {
-        v.as_str()
-            .map(String::from)
-            .or_else(|| v.as_i64().map(|n| n.to_string()))
-    });
+    let user_id = c.get("userId").and_then(json_value_as_id_string);
 
     Some(Comment {
         id,

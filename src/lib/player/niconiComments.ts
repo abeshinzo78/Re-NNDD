@@ -1,4 +1,4 @@
-import type { PlayerComment } from '../player/types';
+import type { PlayerComment } from './types';
 
 export const JP_GOTHIC =
   '"Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP", ' +
@@ -77,6 +77,10 @@ export type V1Thread = {
   comments: V1Comment[];
 };
 
+export type PostedAtFormat = (raw: string | undefined) => string;
+
+export const rawPostedAt: PostedAtFormat = (raw) => raw ?? '';
+
 export function toIsoPostedAt(raw: string | undefined): string {
   if (!raw) return '';
   if (/^\d+$/.test(raw)) {
@@ -86,7 +90,7 @@ export function toIsoPostedAt(raw: string | undefined): string {
   return raw;
 }
 
-function toV1Comment(c: PlayerComment): V1Comment {
+function toV1Comment(c: PlayerComment, formatPostedAt: PostedAtFormat): V1Comment {
   return {
     id: c.id,
     no: c.no,
@@ -96,7 +100,7 @@ function toV1Comment(c: PlayerComment): V1Comment {
     userId: c.userId ?? '',
     isPremium: false,
     score: c.score ?? 0,
-    postedAt: toIsoPostedAt(c.postedAt),
+    postedAt: formatPostedAt(c.postedAt),
     nicoruCount: c.nicoruCount ?? 0,
     nicoruId: null,
     source: 'leaf',
@@ -104,12 +108,15 @@ function toV1Comment(c: PlayerComment): V1Comment {
   };
 }
 
-export function toV1Threads(comments: PlayerComment[]): V1Thread[] {
+export function toV1Threads(
+  comments: PlayerComment[],
+  formatPostedAt: PostedAtFormat = toIsoPostedAt,
+): V1Thread[] {
   const byFork = new Map<string, V1Comment[]>();
   for (const c of comments) {
     const fork = c.fork || 'main';
     const arr = byFork.get(fork) ?? [];
-    arr.push(toV1Comment(c));
+    arr.push(toV1Comment(c, formatPostedAt));
     byFork.set(fork, arr);
   }
   return Array.from(byFork.entries()).map(([fork, arr]) => ({

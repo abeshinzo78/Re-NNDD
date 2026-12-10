@@ -3,7 +3,8 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { page } from '$app/state';
   import { fetchSearchSuggestions, searchVideosOnline } from '$lib/api';
-  import type { SearchEngine, SearchField, SearchResponse, SearchTarget } from '$lib/api';
+  import type { SearchEngine, SearchResponse, SearchTarget } from '$lib/api';
+  import { buildSearchQuery, rerankByPopularity } from '$lib/search/request';
   import { getBool } from '$lib/stores/settings.svelte';
   import { formatNumber } from '$lib/format';
   import SearchHitCard from '$lib/SearchHitCard.svelte';
@@ -146,45 +147,15 @@
     targets = next;
   }
 
-  function toApiSort(): { field: SearchField; direction: 'asc' | 'desc' } | undefined {
-    if (sortField === 'popularity') {
-      if (engine === 'nvapi') return undefined;
-      return { field: 'viewCounter', direction: 'desc' };
-    }
-    return { field: sortField, direction: sortDir };
-  }
-
   async function runSearch(event?: Event) {
     event?.preventDefault();
     if (!query.trim()) return;
     pending = true;
     error = null;
     try {
-      const popularityRerank = sortField === 'popularity' && engine !== 'nvapi';
-      const apiLimit = popularityRerank ? Math.min(limit * 3, 100) : limit;
-      const apiResp = await searchVideosOnline(
-        {
-          q: query,
-          targets: Array.from(targets),
-          fields: [
-            'contentId',
-            'title',
-            'viewCounter',
-            'commentCounter',
-            'mylistCounter',
-            'lengthSeconds',
-            'thumbnailUrl',
-            'startTime',
-            'tags',
-            'userId',
-            'channelId',
-          ],
-          sort: toApiSort(),
-          limit: apiLimit,
-          offset: 0,
-        },
-        engine,
-      );
+      const options = { query, targets, sortField, sortDir, limit, engine };
+      const popularityRerank = rerankByPopularity(options);
+      const apiResp = await searchVideosOnline(buildSearchQuery(options), engine);
       if (popularityRerank) {
         apiResp.data = sortByPopularity(apiResp.data).slice(0, limit);
       }

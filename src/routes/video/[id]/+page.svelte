@@ -5,6 +5,10 @@
   import Player from '$lib/player/Player.svelte';
   import CommentList from '$lib/player/CommentList.svelte';
   import QueueBanner from '$lib/QueueBanner.svelte';
+  import OwnerCard from '$lib/video/OwnerCard.svelte';
+  import SeriesCard from '$lib/video/SeriesCard.svelte';
+  import ContentsTreeList from '$lib/video/ContentsTreeList.svelte';
+  import PipPlaceholder from '$lib/player/PipPlaceholder.svelte';
   import {
     fetchContentsTree,
     fetchStoryboard,
@@ -13,15 +17,14 @@
     preparePlayback,
     recordWatchView,
     type ContentsTree,
-    type ContentsTreeVideo,
     type SearchHit,
     type Storyboard,
   } from '$lib/api';
   import { quickDownload } from '$lib/quickDownload';
+  import { createFlash } from '$lib/flash.svelte';
   import { formatDate, formatDuration, formatNumber, videoUrl } from '$lib/format';
   import type { PlaybackPayload, PlayerComment } from '$lib/player/types';
   import { fetchRelatedVideos } from '$lib/relatedVideos';
-  import { loadSearchState } from '$lib/stores/searchState';
   import SearchHitCard from '$lib/SearchHitCard.svelte';
   import MylistAddButton from '$lib/MylistAddButton.svelte';
   import { thumbFallback } from '$lib/thumbnail';
@@ -32,14 +35,24 @@
   import { miniPlayer } from '$lib/player/miniPlayerStore.svelte';
   import { PositionSync, positionSyncInfoOf } from '$lib/player/positionSync';
   import { storyboardRefreshDelay } from '$lib/player/storyboard';
+  import { createPanelResize } from '$lib/player/panelResize.svelte';
   import {
-    advanceQueue,
-    getQueue,
-    hasNextInQueue,
-    itemHref,
-    setQueueIndexByVideoId,
-    subscribeQueue,
-  } from '$lib/stores/playbackQueue';
+    isPipBusy,
+    isPipPlayingHere,
+    isPipPlayingOther,
+    openPipOnLeave,
+    pollWhileHandingOff,
+    togglePipFor,
+  } from '$lib/player/pipHandoff.svelte';
+  import { readResumePosition, writeResumePosition } from '$lib/player/resumePosition';
+  import {
+    advanceQueueAfter,
+    computeDefaultLoop,
+    onlineBackLink,
+    shouldForceAutoplay,
+    tagSearchHref,
+  } from '$lib/player/watchPage';
+  import { setQueueIndexByVideoId, subscribeQueue } from '$lib/stores/playbackQueue';
 
   let payload = $state<PlaybackPayload | null>(null);
   let pending = $state(true);
@@ -67,17 +80,6 @@
   let visibleComments = $derived(filterComments(ngRules, comments));
   let ngFilteredCount = $derived(comments.length - visibleComments.length);
 
-  function tagSearchHref(tag: string): string {
-    return `/search?q=${encodeURIComponent(tag)}&targets=tagsExact`;
-  }
-
-  function seriesVideoHref(id: string, seriesId: number, seriesTitle: string): string {
-    return `/video/${encodeURIComponent(id)}?from=series&seriesId=${seriesId}&seriesTitle=${encodeURIComponent(seriesTitle)}`;
-  }
-
-  let backHref = $state('/search');
-  let backLabel = $state('← 検索に戻る');
-
   type PlayerRef = {
     seek: (t: number) => void;
     getVideo: () => HTMLVideoElement | null;
@@ -94,102 +96,17 @@
   let loop = $state(false);
   let loopUserSet = $state(false);
 
-  function computeDefaultLoop(id: string): boolean {
-    if (!getBool('playback.always_loop')) return false;
-    const fromQueue = page.url.searchParams.get('from') === 'queue';
-    return !(fromQueue && hasNextInQueue(id));
-  }
-
-  function shouldForceAutoplay(id: string): boolean {
-    if (page.url.searchParams.get('from') !== 'queue') return false;
-    const q = getQueue();
-    if (!q) return false;
-    return q.items[q.index]?.videoId === id;
-  }
-
   const unsubQueueLoop = subscribeQueue(() => {
     if (loopUserSet) return;
     const id = payload?.video.id ?? videoId;
     if (!id) return;
-    loop = computeDefaultLoop(id);
+    loop = computeDefaultLoop(page.url, id);
   });
   onDestroy(() => unsubQueueLoop());
 
-  let panelWidth = $state(320);
-  let dragging = $state(false);
-  let dragStartX = 0;
-  let dragStartWidth = 0;
+  const panel = createPanelResize();
 
-  $effect(() => {
-    const from = page.url.searchParams.get('from');
-    if (from === 'history') {
-      backHref = '/history';
-      backLabel = '← 履歴に戻る';
-    } else if (from === 'user') {
-      const uid = page.url.searchParams.get('uid');
-      const kind = page.url.searchParams.get('kind') ?? 'user';
-      const name = page.url.searchParams.get('name') ?? '';
-      const icon = page.url.searchParams.get('icon') ?? '';
-      if (uid) {
-        let qs = `kind=${encodeURIComponent(kind)}`;
-        if (name) qs += `&name=${encodeURIComponent(name)}`;
-        if (icon) qs += `&icon=${encodeURIComponent(icon)}`;
-        backHref = `/user/${uid}?${qs}`;
-        backLabel = `← ${name || uid} の投稿動画に戻る`;
-      } else {
-        backHref = '/search';
-        backLabel = '← 検索に戻る';
-      }
-    } else if (from === 'series') {
-      const sid = page.url.searchParams.get('seriesId') ?? '';
-      const stitle = page.url.searchParams.get('seriesTitle') ?? '';
-      if (sid) {
-        backHref = `/series/${sid}`;
-        backLabel = `← シリーズ「${stitle || sid}」に戻る`;
-      } else {
-        backHref = '/search';
-        backLabel = '← 検索に戻る';
-      }
-    } else if (from === 'ranking') {
-      backHref = '/ranking';
-      backLabel = '← ランキングに戻る';
-    } else if (from === 'queue') {
-      const q = getQueue();
-      if (q) {
-        if (q.context === 'series') {
-          backHref = `/series/${q.contextId}`;
-          backLabel = `← シリーズ「${q.label}」に戻る`;
-        } else if (q.context === 'mylist') {
-          backHref = `/playlists?mylistId=${encodeURIComponent(q.contextId)}`;
-          backLabel = `← マイリスト「${q.label}」に戻る`;
-        } else if (q.context === 'smart') {
-          backHref = `/playlists/smart/${q.contextId}`;
-          backLabel = `← スマートプレイリスト「${q.label}」に戻る`;
-        } else if (q.context === 'library') {
-          backHref = '/library';
-          backLabel = '← ライブラリに戻る';
-        } else if (q.context === 'user') {
-          backHref = `/user/${q.contextId}`;
-          backLabel = `← 「${q.label}」の投稿動画に戻る`;
-        } else {
-          backHref = '/playlists';
-          backLabel = '← プレイリストに戻る';
-        }
-      } else {
-        backHref = '/search';
-        backLabel = '← 検索に戻る';
-      }
-    } else {
-      const prev = loadSearchState();
-      if (prev?.lastQuery) {
-        backHref = '/search';
-        backLabel = `← 「${prev.lastQuery}」の検索結果に戻る`;
-      } else {
-        backHref = '/search';
-        backLabel = '← 検索に戻る';
-      }
-    }
-  });
+  let back = $derived(onlineBackLink(page.url));
 
   let viewRecordedFor: string | null = null;
   function maybeRecordView(p: PlaybackPayload) {
@@ -262,7 +179,7 @@
     try {
       const [, result] = await Promise.all([loadSettings(), preparePlayback(id)]);
       if (loadingFor !== id) return;
-      loop = computeDefaultLoop(id);
+      loop = computeDefaultLoop(page.url, id);
       loopUserSet = false;
       payload = result;
       pending = false;
@@ -366,49 +283,27 @@
 
   function handleEnded() {
     positionSync.finished();
-    if (!getBool('playback.autoplay_queue')) return;
-    const q = getQueue();
-    if (!q) return;
-    const idx = q.items.findIndex((it) => it.videoId === (payload?.videoId ?? videoId));
-    if (idx < 0) return;
-    const nxt = q.items[idx + 1];
-    if (!nxt) return;
-    advanceQueue();
-    void goto(itemHref(nxt));
-  }
-
-  function readLocalResume(id: string): number {
-    try {
-      return Number(localStorage.getItem(`resume:${id}`)) || 0;
-    } catch {
-      return 0;
-    }
+    const next = advanceQueueAfter(payload?.videoId ?? videoId);
+    if (next) void goto(next);
   }
 
   function getResumePosition(id: string, p?: PlaybackPayload): number {
     const pipPos = miniPlayer.consumeReturnPosition(id);
     if (pipPos > 0) return pipPos;
     if (!getBool('playback.resume_enabled')) return 0;
-    const local = readLocalResume(id);
+    const local = readResumePosition(id);
     if (local > 0) return local;
     if (p?.initialPlaybackSec && getBool('playback.sync_niconico_position')) {
       return p.initialPlaybackSec;
     }
     return 0;
   }
-  function saveResumePosition(id: string, t: number) {
-    try {
-      localStorage.setItem(`resume:${id}`, String(Math.floor(t)));
-    } catch {
-      /* */
-    }
-  }
 
   function handleTimeUpdate(time: number) {
     currentTime = time;
     positionSync.timeUpdate(time);
     if (payload && time > 0) {
-      saveResumePosition(payload.video.id, time);
+      writeResumePosition(payload.video.id, time);
     }
     if (
       payload &&
@@ -420,44 +315,11 @@
     }
   }
 
-  function startDrag(e: MouseEvent) {
-    e.preventDefault();
-    dragging = true;
-    dragStartX = e.clientX;
-    dragStartWidth = panelWidth;
-  }
-
-  function onMove(e: MouseEvent) {
-    if (!dragging) return;
-    const delta = dragStartX - e.clientX;
-    panelWidth = Math.max(200, Math.min(600, dragStartWidth + delta));
-  }
-
-  function stopDrag() {
-    dragging = false;
-  }
-
   let dlPending = $state(false);
-  let dlMsg = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
-  let dlMsgTimer: ReturnType<typeof setTimeout> | null = null;
-  function showDlMsg(kind: 'ok' | 'error', text: string) {
-    dlMsg = { kind, text };
-    if (dlMsgTimer) clearTimeout(dlMsgTimer);
-    dlMsgTimer = setTimeout(() => {
-      dlMsg = null;
-      dlMsgTimer = null;
-    }, 4000);
-  }
+  const dlMsg = createFlash<{ kind: 'ok' | 'error'; text: string }>(4000);
   function openPipForCurrentVideo(): boolean {
     if (!payload) return false;
-    if (miniPlayer.active && miniPlayer.source?.videoId === payload.videoId) return false;
-    if (
-      miniPlayer.active &&
-      !!miniPlayer.source?.videoId &&
-      miniPlayer.source.videoId !== payload.videoId
-    ) {
-      return false;
-    }
+    if (isPipBusy(payload.videoId)) return false;
     const vid = playerRef?.getVideo();
     const t = playerRef?.getCurrentTime() ?? currentTime ?? 0;
     const wasPlaying = vid != null && playerRef?.isPaused() === false && !vid.ended;
@@ -466,11 +328,7 @@
     const snapTitle = payload.video.title;
     const snapHref = page.url.pathname + (page.url.search ?? '');
     if (snapVideoId) {
-      try {
-        localStorage.setItem(`resume:${snapVideoId}`, String(Math.floor(t)));
-      } catch {
-        /* ignore */
-      }
+      writeResumePosition(snapVideoId, t);
     }
     positionSync.saveAt(t);
     positionSync.handOff();
@@ -494,24 +352,11 @@
   }
 
   function togglePip() {
-    if (miniPlayer.active && miniPlayer.source?.videoId === (payload?.videoId ?? '')) {
-      miniPlayer.close();
-      return;
-    }
-    openPipForCurrentVideo();
+    togglePipFor(payload?.videoId ?? '', openPipForCurrentVideo);
   }
 
-  let pipActiveForThis = $derived(
-    miniPlayer.active &&
-      miniPlayer.audioOwned &&
-      miniPlayer.source?.videoId === (payload?.videoId ?? ''),
-  );
-
-  let pipActiveForOther = $derived(
-    miniPlayer.active &&
-      !!miniPlayer.source?.videoId &&
-      miniPlayer.source.videoId !== (payload?.videoId ?? ''),
-  );
+  let pipActiveForThis = $derived(isPipPlayingHere(payload?.videoId ?? ''));
+  let pipActiveForOther = $derived(isPipPlayingOther(payload?.videoId ?? ''));
   let pipExpandHref = $derived(miniPlayer.expandHref || '/');
   let pipOtherTitle = $derived(miniPlayer.title || 'ミニプレイヤー');
 
@@ -521,71 +366,32 @@
     }
   });
 
-  $effect(() => {
-    if (!payload) return;
-    if (!miniPlayer.active) return;
-    if (miniPlayer.audioOwned) return;
-    if (miniPlayer.source?.videoId !== payload.videoId) return;
-    const id = setInterval(() => {
+  pollWhileHandingOff(
+    () => payload?.videoId,
+    () => {
       const v = playerRef?.getVideo();
       if (v) miniPlayer.setSourcePaused((playerRef?.isPaused() ?? v.paused) || v.ended);
-    }, 200);
-    return () => clearInterval(id);
-  });
+    },
+  );
 
-  beforeNavigate((nav) => {
-    if (!getBool('pip.auto_navigate')) return;
-    const toPath = nav.to?.url.pathname;
-    const fromPath = nav.from?.url.pathname;
-    if (!toPath || toPath === fromPath) return;
-    if (/^\/video\//.test(toPath) || /^\/library\//.test(toPath)) return;
-    openPipForCurrentVideo();
-  });
+  openPipOnLeave(openPipForCurrentVideo);
 
   async function onDownload(id: string) {
     dlPending = true;
     try {
       const r = await quickDownload(id);
-      showDlMsg(r.ok ? 'ok' : 'error', r.message);
+      dlMsg.show({ kind: r.ok ? 'ok' : 'error', text: r.message });
     } finally {
       dlPending = false;
     }
   }
 </script>
 
-<svelte:window onmousemove={onMove} onmouseup={stopDrag} />
-
-{#snippet treeItem(v: ContentsTreeVideo)}
-  <li class="tree-item">
-    <a href="/video/{v.id}" class="tree-link" title={v.title}>
-      {#if v.thumbnailUrl}
-        <img
-          class="tree-thumb"
-          class:masked={v.requireSensitiveMasking}
-          src={v.thumbnailUrl}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          use:thumbFallback={{ videoId: v.id }}
-        />
-      {:else}
-        <div class="tree-thumb placeholder"></div>
-      {/if}
-      <span class="tree-info">
-        <span class="tree-title">{v.title}</span>
-        <span class="muted small">
-          {v.id}{#if v.duration != null}&nbsp;· {formatDuration(
-              v.duration,
-            )}{/if}{#if v.viewCount != null}&nbsp;· 再生 {formatNumber(v.viewCount)}{/if}
-        </span>
-      </span>
-    </a>
-  </li>
-{/snippet}
+<svelte:window onmousemove={panel.move} onmouseup={panel.stop} />
 
 <section class="page" class:classic={isClassicTheme}>
   <div class="head">
-    <a class="back" href={backHref}>{backLabel}</a>
+    <a class="back" href={back.href}>{back.label}</a>
     <h2>{payload?.video.title ?? videoId}</h2>
     {#if payload}
       <div class="head-actions">
@@ -611,8 +417,8 @@
       </div>
     {/if}
   </div>
-  {#if dlMsg}
-    <div class="dl-msg {dlMsg.kind}">{dlMsg.text}</div>
+  {#if dlMsg.value}
+    <div class="dl-msg {dlMsg.value.kind}">{dlMsg.value.text}</div>
   {/if}
 
   <QueueBanner videoId={payload?.video.id ?? videoId} />
@@ -674,69 +480,43 @@
           </button>
         </div>
       </div>
-      <div class="player-row" class:dragging>
+      <div class="player-row" class:dragging={panel.dragging}>
         <div class="player-col">
           {#if pipActiveForThis}
-            <div class="pip-placeholder">
-              <div class="pip-thumb">
-                {#if p.video.thumbnailUrl}
-                  <img
-                    src={p.video.thumbnailUrl}
-                    alt=""
-                    use:thumbFallback={{ videoId: p.video.id }}
-                  />
-                {/if}
-                <div class="pip-overlay">
-                  <div class="pip-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="44" height="44">
-                      <path d="M3 5h18v14H3V5zm2 2v10h14V7H5zm7 4h6v4h-6v-4z" fill="currentColor" />
-                    </svg>
-                  </div>
-                  <div class="pip-text">ミニプレイヤーで再生中</div>
-                  <button type="button" class="pip-resume" onclick={() => miniPlayer.close()}>
-                    ここで再生に戻す
-                  </button>
-                </div>
-              </div>
-            </div>
+            <PipPlaceholder
+              thumbnailUrl={p.video.thumbnailUrl}
+              videoId={p.video.id}
+              text="ミニプレイヤーで再生中"
+            >
+              <button type="button" class="pip-resume" onclick={() => miniPlayer.close()}>
+                ここで再生に戻す
+              </button>
+            </PipPlaceholder>
           {:else if pipActiveForOther}
-            <div class="pip-placeholder">
-              <div class="pip-thumb">
-                {#if p.video.thumbnailUrl}
-                  <img
-                    src={p.video.thumbnailUrl}
-                    alt=""
-                    use:thumbFallback={{ videoId: p.video.id }}
-                  />
-                {/if}
-                <div class="pip-overlay">
-                  <div class="pip-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="44" height="44">
-                      <path d="M3 5h18v14H3V5zm2 2v10h14V7H5zm7 4h6v4h-6v-4z" fill="currentColor" />
-                    </svg>
-                  </div>
-                  <div class="pip-text">別の動画がミニプレイヤーで再生中</div>
-                  <div class="pip-other-title">{pipOtherTitle}</div>
-                  <div class="pip-actions">
-                    <button
-                      type="button"
-                      class="pip-resume"
-                      onclick={() => miniPlayer.close()}
-                      title="PiP を閉じてこのページの動画を再生"
-                    >
-                      PiP を閉じてここで再生
-                    </button>
-                    <a
-                      class="pip-link"
-                      href={pipExpandHref}
-                      title="ミニプレイヤーで再生中の動画ページへ"
-                    >
-                      PiP の動画を開く
-                    </a>
-                  </div>
-                </div>
+            <PipPlaceholder
+              thumbnailUrl={p.video.thumbnailUrl}
+              videoId={p.video.id}
+              text="別の動画がミニプレイヤーで再生中"
+            >
+              <div class="pip-other-title">{pipOtherTitle}</div>
+              <div class="pip-actions">
+                <button
+                  type="button"
+                  class="pip-resume"
+                  onclick={() => miniPlayer.close()}
+                  title="PiP を閉じてこのページの動画を再生"
+                >
+                  PiP を閉じてここで再生
+                </button>
+                <a
+                  class="pip-link"
+                  href={pipExpandHref}
+                  title="ミニプレイヤーで再生中の動画ページへ"
+                >
+                  PiP の動画を開く
+                </a>
               </div>
-            </div>
+            </PipPlaceholder>
           {:else}
             <Player
               bind:this={playerRef}
@@ -759,7 +539,7 @@
               }}
               onTogglePip={togglePip}
               pipActive={false}
-              forceAutoplay={shouldForceAutoplay(p.video.id)}
+              forceAutoplay={shouldForceAutoplay(page.url, p.video.id)}
             />
           {/if}
           {#if ngFilteredCount > 0}
@@ -771,9 +551,9 @@
           class="divider"
           role="separator"
           aria-label="コメントパネル幅調整"
-          onmousedown={startDrag}
+          onmousedown={panel.start}
         ></div>
-        <div class="comment-panel" style:width="{panelWidth}px" style:min-width="{panelWidth}px">
+        <div class="comment-panel" style:width="{panel.width}px" style:min-width="{panel.width}px">
           {#if isClassicTheme}
             <div class="side-header">
               <span
@@ -818,109 +598,10 @@
           >
         </div>
         {#if payload.owner}
-          <div class="owner-card">
-            {#if payload.owner.iconUrl}
-              <a
-                href={payload.owner.id
-                  ? `/user/${payload.owner.id}?kind=${payload.owner.kind}${payload.owner.nickname ? `&name=${encodeURIComponent(payload.owner.nickname)}` : ''}${payload.owner.iconUrl ? `&icon=${encodeURIComponent(payload.owner.iconUrl)}` : ''}`
-                  : undefined}
-                class="owner-icon-link"
-              >
-                <img class="owner-icon" src={payload.owner.iconUrl} alt="" loading="lazy" />
-              </a>
-            {:else}
-              <div class="owner-icon placeholder">
-                {payload.owner.kind === 'channel' ? 'CH' : 'U'}
-              </div>
-            {/if}
-            <div class="owner-info">
-              <div class="owner-name-row">
-                {#if payload.owner.id}
-                  <a
-                    href={`/user/${payload.owner.id}?kind=${payload.owner.kind}${payload.owner.nickname ? `&name=${encodeURIComponent(payload.owner.nickname)}` : ''}${payload.owner.iconUrl ? `&icon=${encodeURIComponent(payload.owner.iconUrl)}` : ''}`}
-                    class="owner-link"
-                  >
-                    <span class="owner-name">{payload.owner.nickname ?? '不明'}</span>
-                  </a>
-                {:else}
-                  <span class="owner-name">{payload.owner.nickname ?? '不明'}</span>
-                {/if}
-                <span class="owner-kind-badge"
-                  >{payload.owner.kind === 'channel' ? 'チャンネル' : 'ユーザー'}</span
-                >
-              </div>
-              {#if payload.owner.id}
-                <a
-                  href={`/user/${payload.owner.id}?kind=${payload.owner.kind}${payload.owner.nickname ? `&name=${encodeURIComponent(payload.owner.nickname)}` : ''}${payload.owner.iconUrl ? `&icon=${encodeURIComponent(payload.owner.iconUrl)}` : ''}`}
-                  class="owner-videos-link"
-                >
-                  投稿動画一覧を見る
-                </a>
-              {/if}
-            </div>
-          </div>
+          <OwnerCard owner={payload.owner} />
         {/if}
         {#if payload.series}
-          <a class="series-card" href={`/series/${payload.series.id}`}>
-            <div class="series-thumb-wrap">
-              {#if payload.series.thumbnailUrl}
-                <img
-                  class="series-thumb"
-                  src={payload.series.thumbnailUrl}
-                  alt=""
-                  loading="lazy"
-                  use:thumbFallback
-                />
-              {:else}
-                <div class="series-thumb placeholder">
-                  <svg viewBox="0 0 24 24" width="28" height="28">
-                    <path
-                      d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12zm-8-2l6-4-6-4v8z"
-                      fill="currentColor"
-                    />
-                  </svg>
-                </div>
-              {/if}
-            </div>
-            <div class="series-info">
-              <div class="series-label">シリーズ</div>
-              <div class="series-title">{payload.series.title}</div>
-              {#if payload.series.description}
-                <div class="series-desc">{payload.series.description}</div>
-              {/if}
-              {#if payload.series.itemsCount != null}
-                <div class="series-count">{payload.series.itemsCount} 本の動画</div>
-              {/if}
-            </div>
-            <span class="series-arrow" aria-hidden="true">›</span>
-          </a>
-          {#if payload.series.prevVideo || payload.series.nextVideo}
-            {@const s = payload.series}
-            <nav class="series-nav" aria-label="シリーズの前後の動画">
-              {#if s.prevVideo}
-                <a
-                  class="series-nav-link"
-                  href={seriesVideoHref(s.prevVideo.id, s.id, s.title)}
-                  title={s.prevVideo.title}
-                >
-                  <span class="series-nav-dir">‹ 前の動画</span>
-                  <span class="series-nav-title">{s.prevVideo.title}</span>
-                </a>
-              {:else}
-                <span class="series-nav-link empty" aria-hidden="true"></span>
-              {/if}
-              {#if s.nextVideo}
-                <a
-                  class="series-nav-link next"
-                  href={seriesVideoHref(s.nextVideo.id, s.id, s.title)}
-                  title={s.nextVideo.title}
-                >
-                  <span class="series-nav-dir">次の動画 ›</span>
-                  <span class="series-nav-title">{s.nextVideo.title}</span>
-                </a>
-              {/if}
-            </nav>
-          {/if}
+          <SeriesCard series={payload.series} />
         {/if}
         {#if payload.video.tags && payload.video.tags.length > 0}
           <div class="tags" aria-label="タグ">
@@ -950,32 +631,11 @@
         {#if contentsTreeEnabled}
           <section class="contents-tree" aria-label="コンテンツツリー">
             <h3>コンテンツツリー</h3>
-            {#if contentsTreeLoading}
-              <div class="muted small">コンテンツツリーを取得中…</div>
-            {:else if contentsTreeError}
-              <div class="muted small">取得失敗: {contentsTreeError}</div>
-            {:else if contentsTree && (contentsTree.parents.length > 0 || contentsTree.children.length > 0)}
-              {#if contentsTree.parents.length > 0}
-                <div class="tree-label muted small">親作品 ({contentsTree.parents.length})</div>
-                <ul class="tree-list">
-                  {#each contentsTree.parents as v (v.id)}
-                    {@render treeItem(v)}
-                  {/each}
-                </ul>
-              {/if}
-              {#if contentsTree.children.length > 0}
-                <div class="tree-label muted small">
-                  子作品 (新しい順・最大 15 件: {contentsTree.children.length})
-                </div>
-                <ul class="tree-list">
-                  {#each contentsTree.children as v (v.id)}
-                    {@render treeItem(v)}
-                  {/each}
-                </ul>
-              {/if}
-            {:else}
-              <div class="muted small">登録された親作品・子作品はありません。</div>
-            {/if}
+            <ContentsTreeList
+              tree={contentsTree}
+              loading={contentsTreeLoading}
+              error={contentsTreeError}
+            />
           </section>
         {/if}
         <h3>関連動画</h3>
@@ -1284,210 +944,6 @@
   .external:hover {
     text-decoration: underline;
   }
-  .owner-card {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 10px;
-    padding: 10px 12px;
-    background: var(--theme-surface-2);
-    border: 1px solid var(--theme-border);
-    border-radius: 8px;
-  }
-  .page.classic .owner-card {
-    border-radius: 3px;
-    background: linear-gradient(180deg, #fffdf9 0%, #f7f1e8 100%);
-  }
-  .owner-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 999px;
-    object-fit: cover;
-    background: var(--theme-surface-3);
-    flex-shrink: 0;
-  }
-  .owner-icon.placeholder {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--theme-text-faint);
-    font-weight: 600;
-    font-size: 14px;
-    border: 1px solid var(--theme-border-strong);
-  }
-  .owner-icon-link {
-    flex-shrink: 0;
-    line-height: 0;
-  }
-  .owner-info {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-  }
-  .owner-name-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .owner-name {
-    font-weight: 600;
-    font-size: 14px;
-    color: var(--theme-text);
-  }
-  .owner-link {
-    color: var(--theme-text);
-    text-decoration: none;
-  }
-  .owner-link:hover {
-    text-decoration: underline;
-  }
-  .owner-kind-badge {
-    background: var(--theme-accent-bg);
-    color: var(--theme-accent-soft);
-    padding: 1px 8px;
-    border-radius: 999px;
-    font-size: 10px;
-    flex-shrink: 0;
-  }
-  .page.classic .owner-kind-badge {
-    border-radius: 3px;
-    border: 1px solid var(--theme-accent-border);
-  }
-  .owner-videos-link {
-    color: var(--theme-accent-soft);
-    text-decoration: none;
-    font-size: 12px;
-  }
-  .owner-videos-link:hover {
-    text-decoration: underline;
-  }
-  .series-card {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 10px;
-    padding: 10px 12px;
-    background: var(--theme-surface-2);
-    border: 1px solid var(--theme-accent-border);
-    border-radius: 8px;
-    text-decoration: none;
-    color: inherit;
-    transition:
-      background 0.15s,
-      border-color 0.15s;
-  }
-  .page.classic .series-card {
-    border-radius: 3px;
-    background: linear-gradient(180deg, #fffdfa 0%, #f5ede2 100%);
-  }
-  .series-card:hover {
-    background: var(--theme-accent-bg);
-    border-color: var(--theme-accent-border);
-  }
-  .series-thumb-wrap {
-    flex-shrink: 0;
-    line-height: 0;
-  }
-  .series-thumb {
-    width: 64px;
-    height: 36px;
-    object-fit: cover;
-    border-radius: 4px;
-    background: var(--theme-bg);
-  }
-  .series-thumb.placeholder {
-    width: 64px;
-    height: 36px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--theme-accent-bg);
-    border: 1px dashed var(--theme-accent-border);
-    border-radius: 4px;
-    color: var(--theme-accent-soft);
-  }
-  .series-info {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .series-label {
-    font-size: 10px;
-    color: var(--theme-accent-soft);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    font-weight: 600;
-  }
-  .series-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--theme-text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .series-desc {
-    font-size: 11px;
-    color: var(--theme-text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .series-count {
-    font-size: 11px;
-    color: var(--theme-text-muted);
-  }
-  .series-arrow {
-    flex-shrink: 0;
-    font-size: 20px;
-    color: var(--theme-text-faint);
-    margin-left: 4px;
-  }
-  .series-card:hover .series-arrow {
-    color: var(--theme-accent-soft);
-  }
-  .series-nav {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    margin-top: 6px;
-  }
-  .series-nav-link {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    padding: 6px 10px;
-    border: 1px solid var(--theme-border-strong);
-    border-radius: 6px;
-    text-decoration: none;
-    color: inherit;
-    background: var(--theme-surface-2);
-  }
-  .series-nav-link.next {
-    text-align: right;
-  }
-  .series-nav-link.empty {
-    visibility: hidden;
-  }
-  .series-nav-link:hover {
-    border-color: var(--theme-accent-border);
-    background: var(--theme-accent-bg);
-  }
-  .series-nav-dir {
-    font-size: 11px;
-    color: var(--theme-accent-soft);
-    font-weight: 600;
-  }
-  .series-nav-title {
-    font-size: 12px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .session-note {
     margin: 0 0 8px;
     padding: 6px 10px;
@@ -1594,94 +1050,7 @@
   .contents-tree {
     margin-bottom: 16px;
   }
-  .tree-label {
-    margin: 6px 0 4px;
-  }
-  .tree-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .tree-link {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    color: inherit;
-    text-decoration: none;
-    border-radius: 6px;
-    padding: 2px;
-  }
-  .tree-link:hover {
-    background: var(--theme-surface-2);
-  }
-  .tree-thumb {
-    width: 96px;
-    aspect-ratio: 16 / 9;
-    flex-shrink: 0;
-    object-fit: cover;
-    border-radius: 4px;
-    background: var(--theme-surface-2);
-  }
-  .tree-thumb.masked {
-    filter: blur(8px);
-  }
-  .tree-info {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    gap: 2px;
-  }
-  .tree-title {
-    font-size: 13px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-  }
 
-  .pip-placeholder {
-    background: var(--theme-bg);
-    border-radius: 8px;
-    overflow: hidden;
-    aspect-ratio: 16 / 9;
-    width: 100%;
-    position: relative;
-  }
-  .pip-thumb {
-    position: relative;
-    width: 100%;
-    height: 100%;
-  }
-  .pip-thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    filter: brightness(0.45) blur(4px);
-  }
-  .pip-overlay {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    color: var(--theme-on-overlay);
-  }
-  .pip-icon {
-    color: var(--theme-on-overlay);
-    opacity: 0.85;
-  }
-  .pip-text {
-    font-size: 14px;
-    font-weight: 600;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
-  }
   .pip-resume {
     margin-top: 4px;
     background: var(--theme-accent);

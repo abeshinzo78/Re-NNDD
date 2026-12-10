@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'vitest';
 
-import type { PlayerComment } from '../player/types';
-import { buildConfigOverride, sanitizeContent, toIsoPostedAt, toV1Threads } from './comments';
+import type { PlayerComment } from './types';
+import {
+  buildConfigOverride,
+  rawPostedAt,
+  sanitizeContent,
+  toIsoPostedAt,
+  toV1Threads,
+} from './niconiComments';
 
 const cmt = (over: Partial<PlayerComment>): PlayerComment => ({
   id: 'x',
@@ -87,5 +93,26 @@ describe('buildConfigOverride', () => {
     expect(Object.keys(c)).toEqual(['fonts']);
     expect(c.fonts.html5.defont.font).toContain('Noto Sans CJK JP');
     expect(c.fonts.flash.gulim).toContain('gulim');
+  });
+});
+
+describe('toV1Threads postedAt format', () => {
+  test('keeps the raw postedAt for the live comment layer', () => {
+    const c = {
+      id: 'c1',
+      no: 1,
+      vposMs: 0,
+      content: 'x',
+      mail: '',
+      commands: [],
+      postedAt: '1700000000',
+      fork: 'main',
+      isOwner: false,
+    };
+    expect(toV1Threads([c], rawPostedAt)[0].comments[0].postedAt).toBe('1700000000');
+    expect(toV1Threads([{ ...c, postedAt: undefined }], rawPostedAt)[0].comments[0].postedAt).toBe(
+      '',
+    );
+    expect(toV1Threads([c])[0].comments[0].postedAt).toBe('2023-11-14T22:13:20.000Z');
   });
 });

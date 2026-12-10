@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
   import { formatDuration } from '$lib/format';
   import type { Level } from 'hls.js';
   import type { PluginPlayerAction } from '$lib/plugins/types';
   import type { Storyboard } from '$lib/api';
   import { cssUrl, storyboardFrameAt } from './storyboard';
+  import { qualityLabel, rateLabel, uniqueLevelsByHeight } from './levels';
 
   type Props = {
     video: HTMLVideoElement | null;
@@ -131,9 +131,6 @@
     onRate(s);
     rateOpen = false;
   }
-  function rateLabel(r: number): string {
-    return r.toFixed(2).replace(/\.?0+$/, '') + 'x';
-  }
   function onDocClickRate(e: MouseEvent) {
     if (!rateOpen) return;
     const t = e.target as HTMLElement;
@@ -163,24 +160,7 @@
     onVolume(Number(input.value));
   }
 
-  function qualityLabel(level: Level): string {
-    if (level.height) return `${level.height}p`;
-    if (level.name) return level.name;
-    return `${level.bitrate}bps`;
-  }
-
-  let uniqueLevels = $derived.by(() => {
-    const seen = new SvelteSet<number>();
-    const result: { index: number; level: Level }[] = [];
-    for (let i = 0; i < hlsLevels.length; i++) {
-      const h = hlsLevels[i].height ?? 0;
-      if (!seen.has(h)) {
-        seen.add(h);
-        result.push({ index: i, level: hlsLevels[i] });
-      }
-    }
-    return result;
-  });
+  let uniqueLevels = $derived(uniqueLevelsByHeight(hlsLevels));
 
   let displayLevel = $derived.by(() => {
     if (currentLevel < 0 || hlsLevels.length === 0) return -1;

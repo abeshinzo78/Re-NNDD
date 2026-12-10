@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -152,6 +155,136 @@ pub struct ResolutionCount {
     pub count: i64,
 }
 
+const VIDEO_ROW_COLUMNS: &str = "v.id, v.title, v.description, v.uploader_id, v.uploader_name, \
+     v.uploader_type, v.category, v.duration_sec, v.posted_at, v.view_count, \
+     v.comment_count, v.mylist_count, v.thumbnail_url, v.video_path, v.resolution, \
+     v.downloaded_at, v.play_count, v.last_played_at, v.is_short";
+
+impl LibraryVideoRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            description: row.get(2)?,
+            uploader_id: row.get(3)?,
+            uploader_name: row.get(4)?,
+            uploader_type: row.get(5)?,
+            category: row.get(6)?,
+            duration_sec: row.get(7)?,
+            posted_at: row.get(8)?,
+            view_count: row.get(9)?,
+            comment_count: row.get(10)?,
+            mylist_count: row.get(11)?,
+            thumbnail_url: row.get(12)?,
+            video_path: row.get(13)?,
+            resolution: row.get(14)?,
+            downloaded_at: row.get(15)?,
+            play_count: row.get::<_, Option<i64>>(16)?.unwrap_or(0),
+            last_played_at: row.get(17)?,
+            tags: Vec::new(),
+            local_thumbnail_path: None,
+            is_short: row.get::<_, i64>(18)? != 0,
+        })
+    }
+}
+
+#[derive(Default)]
+struct SqlParams {
+    values: Vec<Box<dyn ToSql>>,
+}
+
+impl SqlParams {
+    fn bind(&mut self, value: impl ToSql + 'static) -> usize {
+        self.values.push(Box::new(value));
+        self.values.len()
+    }
+
+    fn as_refs(&self) -> Vec<&dyn ToSql> {
+        self.values.iter().map(|p| p.as_ref()).collect()
+    }
+}
+
+fn video_filters(q: &LibraryQuery, params: &mut SqlParams) -> Vec<String> {
+    let mut sql_where = vec!["v.video_path IS NOT NULL".to_string()];
+
+    if let Some(text) = q.q.as_deref().filter(|text| !text.is_empty()) {
+        let p = params.bind(format!("%{text}%"));
+        if text.chars().count() >= 3 {
+            let p2 = params.bind(fts_phrase(text));
+            sql_where.push(format!(
+                "(v.title LIKE ?{p} OR EXISTS (\
+                   SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p}\
+                 ) OR EXISTS (\
+                   SELECT 1 FROM comments_fts fts \
+                   JOIN comments c ON c.id = fts.rowid \
+                   JOIN comment_snapshots cs ON cs.id = c.snapshot_id \
+                   WHERE cs.video_id = v.id AND {LATEST_SNAPSHOT_ONLY} \
+                     AND comments_fts MATCH ?{p2}\
+                 ))",
+            ));
+        } else {
+            sql_where.push(format!(
+                "(v.title LIKE ?{p} OR EXISTS (\
+                   SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p}\
+                 ))",
+            ));
+        }
+    }
+
+    for tag in q.tags.iter().flatten() {
+        let p = params.bind(tag.clone());
+        sql_where.push(format!(
+            "EXISTS (SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name = ?{p})",
+        ));
+    }
+
+    if let Some(tags_any) = q.tags_any.as_ref().filter(|tags| !tags.is_empty()) {
+        let placeholders: Vec<String> = tags_any
+            .iter()
+            .map(|tag| format!("?{}", params.bind(tag.clone())))
+            .collect();
+        sql_where.push(format!(
+            "EXISTS (SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name IN ({}))",
+            placeholders.join(",")
+        ));
+    }
+
+    if let Some(uid) = &q.uploader_id {
+        let p = params.bind(uid.clone());
+        sql_where.push(format!("v.uploader_id = ?{p}"));
+    }
+
+    if let Some(utype) = &q.uploader_type {
+        if utype.is_empty() {
+            sql_where.push("v.uploader_type IS NULL".to_string());
+        } else {
+            let p = params.bind(utype.clone());
+            sql_where.push(format!("v.uploader_type = ?{p}"));
+        }
+    }
+
+    if let Some(min) = q.min_duration {
+        let p = params.bind(min);
+        sql_where.push(format!("v.duration_sec >= ?{p}"));
+    }
+    if let Some(max) = q.max_duration {
+        let p = params.bind(max);
+        sql_where.push(format!("v.duration_sec <= ?{p}"));
+    }
+
+    if let Some(res) = &q.resolution {
+        let p = params.bind(res.clone());
+        sql_where.push(format!("v.resolution = ?{p}"));
+    }
+
+    if let Some(is_short) = q.is_short {
+        let p = params.bind(is_short as i64);
+        sql_where.push(format!("v.is_short = ?{p}"));
+    }
+
+    sql_where
+}
+
 pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, LibraryError> {
     let sort_by = q.sort_by.as_deref().unwrap_or("downloaded_at");
     let sort_dir = q.sort_order.as_deref().unwrap_or("desc");
@@ -161,124 +294,17 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
     let offset = q.offset.unwrap_or(0);
     let limit = q.limit.unwrap_or(100).min(500);
 
-    let mut sql_where = Vec::new();
-    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-
-    sql_where.push("v.video_path IS NOT NULL".to_string());
-
-    if let Some(ref text) = q.q {
-        if !text.is_empty() {
-            let pattern = format!("%{text}%");
-            let fts_ok = text.chars().count() >= 3;
-            let p = params.len() + 1;
-            params.push(Box::new(pattern.clone()));
-            if fts_ok {
-                let p2 = params.len() + 1;
-                params.push(Box::new(fts_phrase(text)));
-                sql_where.push(format!(
-                    "(v.title LIKE ?{p} OR EXISTS (\
-                       SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p}\
-                     ) OR EXISTS (\
-                       SELECT 1 FROM comments_fts fts \
-                       JOIN comments c ON c.id = fts.rowid \
-                       JOIN comment_snapshots cs ON cs.id = c.snapshot_id \
-                       WHERE cs.video_id = v.id AND {LATEST_SNAPSHOT_ONLY} \
-                         AND comments_fts MATCH ?{p2}\
-                     ))",
-                ));
-            } else {
-                sql_where.push(format!(
-                    "(v.title LIKE ?{p} OR EXISTS (\
-                       SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p}\
-                     ))",
-                ));
-            }
-        }
-    }
-
-    if let Some(ref tags) = q.tags {
-        for tag in tags {
-            let p = params.len() + 1;
-            params.push(Box::new(tag.clone()));
-            sql_where.push(format!(
-                "EXISTS (SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name = ?{p})",
-            ));
-        }
-    }
-
-    if let Some(ref tags_any) = q.tags_any {
-        if !tags_any.is_empty() {
-            let placeholders: Vec<String> = tags_any
-                .iter()
-                .enumerate()
-                .map(|(i, _)| {
-                    let p = params.len() + i + 1;
-                    format!("?{p}")
-                })
-                .collect();
-            for tag in tags_any {
-                params.push(Box::new(tag.clone()));
-            }
-            sql_where.push(format!(
-                "EXISTS (SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name IN ({}))",
-                placeholders.join(",")
-            ));
-        }
-    }
-
-    if let Some(ref uid) = q.uploader_id {
-        let p = params.len() + 1;
-        params.push(Box::new(uid.clone()));
-        sql_where.push(format!("v.uploader_id = ?{p}"));
-    }
-
-    if let Some(ref utype) = q.uploader_type {
-        if utype.is_empty() {
-            sql_where.push("v.uploader_type IS NULL".to_string());
-        } else {
-            let p = params.len() + 1;
-            params.push(Box::new(utype.clone()));
-            sql_where.push(format!("v.uploader_type = ?{p}"));
-        }
-    }
-
-    if let Some(min) = q.min_duration {
-        let p = params.len() + 1;
-        params.push(Box::new(min));
-        sql_where.push(format!("v.duration_sec >= ?{p}"));
-    }
-    if let Some(max) = q.max_duration {
-        let p = params.len() + 1;
-        params.push(Box::new(max));
-        sql_where.push(format!("v.duration_sec <= ?{p}"));
-    }
-
-    if let Some(ref res) = q.resolution {
-        let p = params.len() + 1;
-        params.push(Box::new(res.clone()));
-        sql_where.push(format!("v.resolution = ?{p}"));
-    }
-
-    if let Some(is_short) = q.is_short {
-        let p = params.len() + 1;
-        params.push(Box::new(is_short as i64));
-        sql_where.push(format!("v.is_short = ?{p}"));
-    }
-
-    let where_clause = format!("WHERE {}", sql_where.join(" AND "));
+    let mut params = SqlParams::default();
+    let where_clause = format!("WHERE {}", video_filters(q, &mut params).join(" AND "));
 
     let count_sql = format!("SELECT COUNT(*) FROM videos v {where_clause}");
-    let total_count: i64 = conn.query_row(
-        &count_sql,
-        rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
-        |row| row.get(0),
-    )?;
+    let total_count: i64 =
+        conn.query_row(&count_sql, params.as_refs().as_slice(), |row| row.get(0))?;
 
     let order_clause = if sort_by == "random" {
         match q.random_seed {
             Some(seed) => {
-                let seed_p = params.len() + 1;
-                params.push(Box::new(normalize_random_seed(seed)));
+                let seed_p = params.bind(normalize_random_seed(seed));
                 format!("ORDER BY ((v.rowid * ?{seed_p}) % {RANDOM_ORDER_MODULUS}), v.id")
             }
             None => "ORDER BY RANDOM()".to_string(),
@@ -287,82 +313,22 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
         format!("ORDER BY v.{sort_by} {order_sql}, v.id DESC")
     };
 
-    let lim_p = params.len() + 1;
-    let off_p = params.len() + 2;
+    let lim_p = params.bind(limit);
+    let off_p = params.bind(offset);
 
     let data_sql = format!(
-        "SELECT v.id, v.title, v.description, v.uploader_id, v.uploader_name, \
-                v.uploader_type, v.category, v.duration_sec, v.posted_at, v.view_count, \
-                v.comment_count, v.mylist_count, v.thumbnail_url, v.video_path, v.resolution, \
-                v.downloaded_at, v.play_count, v.last_played_at, v.is_short \
+        "SELECT {VIDEO_ROW_COLUMNS} \
          FROM videos v \
          {where_clause} \
          {order_clause} \
          LIMIT ?{lim_p} OFFSET ?{off_p}",
     );
 
-    params.push(Box::new(limit));
-    params.push(Box::new(offset));
-
     let mut stmt = conn.prepare(&data_sql)?;
-    let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-    let rows: Vec<LibraryVideoRow> = stmt
-        .query_map(param_refs.as_slice(), |row| {
-            Ok(LibraryVideoRow {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                description: row.get(2)?,
-                uploader_id: row.get(3)?,
-                uploader_name: row.get(4)?,
-                uploader_type: row.get(5)?,
-                category: row.get(6)?,
-                duration_sec: row.get(7)?,
-                posted_at: row.get(8)?,
-                view_count: row.get(9)?,
-                comment_count: row.get(10)?,
-                mylist_count: row.get(11)?,
-                thumbnail_url: row.get(12)?,
-                video_path: row.get(13)?,
-                resolution: row.get(14)?,
-                downloaded_at: row.get(15)?,
-                play_count: row.get::<_, Option<i64>>(16)?.unwrap_or(0),
-                last_played_at: row.get(17)?,
-                tags: Vec::new(),
-                local_thumbnail_path: None,
-                is_short: row.get::<_, i64>(18)? != 0,
-            })
-        })?
+    let mut items: Vec<LibraryVideoRow> = stmt
+        .query_map(params.as_refs().as_slice(), LibraryVideoRow::from_row)?
         .collect::<Result<Vec<_>, _>>()?;
-
-    let mut items = rows;
-    let ids: Vec<&str> = items.iter().map(|v| v.id.as_str()).collect();
-    if !ids.is_empty() {
-        let placeholders = std::iter::repeat_n("?", ids.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let tag_sql = format!(
-            "SELECT DISTINCT video_id, name FROM tags WHERE video_id IN ({placeholders}) \
-             ORDER BY video_id, name"
-        );
-        let mut tag_stmt = conn.prepare(&tag_sql)?;
-        let tag_params: Vec<&dyn rusqlite::types::ToSql> = ids
-            .iter()
-            .map(|s| s as &dyn rusqlite::types::ToSql)
-            .collect();
-        let mut by_video: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        let tag_rows = tag_stmt.query_map(tag_params.as_slice(), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        for r in tag_rows.flatten() {
-            by_video.entry(r.0).or_default().push(r.1);
-        }
-        for item in items.iter_mut() {
-            if let Some(t) = by_video.remove(&item.id) {
-                item.tags = t;
-            }
-        }
-    }
+    attach_tags(conn, &mut items)?;
 
     Ok(QueryResult {
         items,
@@ -372,14 +338,45 @@ pub fn query_videos(conn: &Connection, q: &LibraryQuery) -> Result<QueryResult, 
     })
 }
 
+fn attach_tags(conn: &Connection, items: &mut [LibraryVideoRow]) -> Result<(), LibraryError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let placeholders = std::iter::repeat_n("?", items.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let tag_sql = format!(
+        "SELECT DISTINCT video_id, name FROM tags WHERE video_id IN ({placeholders}) \
+         ORDER BY video_id, name"
+    );
+    let mut tag_stmt = conn.prepare(&tag_sql)?;
+    let tag_params: Vec<&dyn ToSql> = items.iter().map(|v| &v.id as &dyn ToSql).collect();
+    let mut by_video: HashMap<String, Vec<String>> = HashMap::new();
+    let tag_rows = tag_stmt.query_map(tag_params.as_slice(), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for (video_id, name) in tag_rows.flatten() {
+        by_video.entry(video_id).or_default().push(name);
+    }
+    for item in items.iter_mut() {
+        if let Some(tags) = by_video.remove(&item.id) {
+            item.tags = tags;
+        }
+    }
+    Ok(())
+}
+
+pub fn count_downloaded_videos(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM videos WHERE video_path IS NOT NULL",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
 pub fn get_stats(conn: &Connection) -> Result<LibraryStats, LibraryError> {
-    let total_videos: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM videos WHERE video_path IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let total_videos = count_downloaded_videos(conn);
 
     let total_duration_sec: i64 = conn
         .query_row(
@@ -476,38 +473,13 @@ pub fn get_video_by_id(
 ) -> Result<Option<LibraryVideoRow>, LibraryError> {
     let mut row: Option<LibraryVideoRow> = conn
         .query_row(
-            "SELECT v.id, v.title, v.description, v.uploader_id, v.uploader_name, \
-                    v.uploader_type, v.category, v.duration_sec, v.posted_at, v.view_count, \
-                    v.comment_count, v.mylist_count, v.thumbnail_url, v.video_path, v.resolution, \
-                    v.downloaded_at, v.play_count, v.last_played_at, v.is_short \
-             FROM videos v \
-             WHERE v.id = ?1 AND v.video_path IS NOT NULL",
+            &format!(
+                "SELECT {VIDEO_ROW_COLUMNS} \
+                 FROM videos v \
+                 WHERE v.id = ?1 AND v.video_path IS NOT NULL"
+            ),
             rusqlite::params![id],
-            |r| {
-                Ok(LibraryVideoRow {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    description: r.get(2)?,
-                    uploader_id: r.get(3)?,
-                    uploader_name: r.get(4)?,
-                    uploader_type: r.get(5)?,
-                    category: r.get(6)?,
-                    duration_sec: r.get(7)?,
-                    posted_at: r.get(8)?,
-                    view_count: r.get(9)?,
-                    comment_count: r.get(10)?,
-                    mylist_count: r.get(11)?,
-                    thumbnail_url: r.get(12)?,
-                    video_path: r.get(13)?,
-                    resolution: r.get(14)?,
-                    downloaded_at: r.get(15)?,
-                    play_count: r.get::<_, Option<i64>>(16)?.unwrap_or(0),
-                    last_played_at: r.get(17)?,
-                    tags: Vec::new(),
-                    local_thumbnail_path: None,
-                    is_short: r.get::<_, i64>(18)? != 0,
-                })
-            },
+            LibraryVideoRow::from_row,
         )
         .optional()?;
     if let Some(ref mut v) = row {

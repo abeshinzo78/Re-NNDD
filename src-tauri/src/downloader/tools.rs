@@ -36,6 +36,10 @@ impl Resolved {
             source: BinarySource::NotFound,
         }
     }
+
+    pub fn is_found(&self) -> bool {
+        self.source != BinarySource::NotFound
+    }
 }
 
 pub fn managed_dir(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
@@ -250,6 +254,12 @@ mod tests {
         let r = Resolved::not_found("yt-dlp");
         assert_eq!(r.command, "yt-dlp");
         assert_eq!(r.source, BinarySource::NotFound);
+        assert!(!r.is_found());
+        let found = Resolved {
+            command: "/usr/bin/yt-dlp".into(),
+            source: BinarySource::SystemPath,
+        };
+        assert!(found.is_found());
     }
 
     #[test]

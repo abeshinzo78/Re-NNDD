@@ -1,8 +1,22 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
-  import { invoke } from '@tauri-apps/api/core';
+  import { searchShortRanking } from '$lib/api';
   import { GENRE_KEY_BY_NAME, type RankingItem } from '$lib/nicoran';
+  import {
+    isShortGenre,
+    RANKING_GENRES,
+    RANKING_TERMS,
+    rankingThumbnailUrl,
+    rankNumber,
+    SHORT_RANKING_PAGE_SIZE,
+    SHORT_RANKING_SORTS,
+    shortGenreParam,
+    shortRankingLabel,
+    type GenreName,
+    type RankingTerm,
+    type ShortSortKey,
+  } from '$lib/ranking/options';
+  import { RankingTagLoader } from '$lib/ranking/tagLoader.svelte';
   import { fetchRankingPage } from '$lib/rankingFetch';
   import { formatNumber, formatDate, formatDuration, videoUrl } from '$lib/format';
   import { quickDownload } from '$lib/quickDownload';
@@ -16,83 +30,12 @@
     type NgTargetType,
     type RankingTagInfo,
   } from '$lib/stores/ngRules';
-  import { fetchTagsBulk, getCachedTags } from '$lib/rankingTags';
   import { thumbFallback } from '$lib/thumbnail';
   import RankingNgPanel from '$lib/RankingNgPanel.svelte';
   import VideoActionMenu from '$lib/VideoActionMenu.svelte';
 
-  type GenreName = keyof typeof GENRE_KEY_BY_NAME;
-  type Term = 'hour' | '24h' | 'week' | 'month' | 'total';
-  type ShortSortKey =
-    | 'hot'
-    | 'viewCount'
-    | 'registeredAt'
-    | 'commentCount'
-    | 'mylistCount'
-    | 'likeCount';
-
-  const GENRES: { value: GenreName; label: string }[] = [
-    { value: 'all', label: '総合' },
-    { value: 'game', label: 'ゲーム' },
-    { value: 'anime', label: 'アニメ' },
-    { value: 'vocaloid', label: 'ボカロ' },
-    { value: 'voicesynth', label: '音声合成実況・解説・劇場' },
-    { value: 'entertainment', label: 'エンタメ' },
-    { value: 'music', label: '音楽' },
-    { value: 'sing', label: '歌ってみた' },
-    { value: 'dance', label: '踊ってみた' },
-    { value: 'play', label: '演奏してみた' },
-    { value: 'commentary', label: '解説・講座' },
-    { value: 'cooking', label: '料理' },
-    { value: 'travel', label: '旅行・アウトドア' },
-    { value: 'nature', label: '自然' },
-    { value: 'vehicle', label: '乗り物' },
-    { value: 'technology', label: '技術・工作' },
-    { value: 'society', label: '社会・政治・時事' },
-    { value: 'mmd', label: 'MMD' },
-    { value: 'vtuber', label: 'VTuber' },
-    { value: 'radio', label: 'ラジオ' },
-    { value: 'sports', label: 'スポーツ' },
-    { value: 'animal', label: '動物' },
-    { value: 'other', label: 'その他' },
-  ];
-
-  const TERMS: { value: Term; label: string }[] = [
-    { value: 'hour', label: '毎時' },
-    { value: '24h', label: '24時間' },
-    { value: 'week', label: '週間' },
-    { value: 'month', label: '月間' },
-    { value: 'total', label: '全期間' },
-  ];
-
-  const SHORT_SORTS: { value: ShortSortKey; label: string }[] = [
-    { value: 'hot', label: '人気' },
-    { value: 'viewCount', label: '再生数' },
-    { value: 'registeredAt', label: '新着' },
-    { value: 'commentCount', label: 'コメ数' },
-    { value: 'mylistCount', label: 'マイリスト数' },
-    { value: 'likeCount', label: 'いいね数' },
-  ];
-
-  const SHORT_GENRE_MAP: Partial<Record<GenreName, string>> = {
-    all: '',
-    anime: 'anime',
-    game: 'game',
-    music: 'music_sound',
-    entertainment: 'entertainment',
-    dance: 'dance',
-    commentary: 'commentary_lecture',
-    cooking: 'cooking',
-    nature: 'nature',
-    vehicle: 'vehicle',
-    radio: 'radio',
-    sports: 'sports',
-    animal: 'animal',
-    other: 'other',
-  };
-
   let genre = $state<GenreName>('all');
-  let term = $state<Term>('24h');
+  let term = $state<RankingTerm>('24h');
   let page = $state(1);
   let rankShort = $state(false);
   let shortSort = $state<ShortSortKey>('hot');
@@ -109,23 +52,19 @@
   let showNgPanel = $state(false);
   let rankingRuleCount = $state(0);
 
-  const tagMap: SvelteMap<string, RankingTagInfo[] | undefined> = new SvelteMap();
-  let tagFetching = $state(false);
-  let tagFetchDone = $state(0);
-  let tagFetchTotal = $state(0);
-  let tagAbort: AbortController | null = null;
+  const tagLoader = new RankingTagLoader();
 
   let needsTags = $derived(
     ngRules.some((r) => r.enabled && r.scopeRanking && r.targetType === 'tag'),
   );
 
-  let displayed = $derived(applyNgFilter(items, ngRules, tagMap));
+  let displayed = $derived(applyNgFilter(items, ngRules, tagLoader.tags));
   let blockedCount = $derived(items.length - displayed.length);
 
   function applyNgFilter(
     rankingItems: RankingItem[],
     rules: NgRule[],
-    tags: SvelteMap<string, RankingTagInfo[] | undefined>,
+    tags: ReadonlyMap<string, RankingTagInfo[] | undefined>,
   ): RankingItem[] {
     return rankingItems.filter((item) => {
       const r = isRankingItemBlocked(
@@ -148,7 +87,7 @@
 
     return () => {
       ngUnsub?.();
-      tagAbort?.abort();
+      tagLoader.dispose();
     };
   });
 
@@ -156,52 +95,11 @@
     const _ = needsTags;
     const ids = items.map((i) => i.id);
     if (_ && ids.length > 0) {
-      void loadTagsFor(ids);
-    } else if (!_ && tagFetching) {
-      tagAbort?.abort();
-      tagAbort = null;
-      tagFetching = false;
+      void tagLoader.load(ids);
+    } else if (!_ && tagLoader.fetching) {
+      tagLoader.cancel();
     }
   });
-
-  async function loadTagsFor(ids: string[]) {
-    let needsFetch = false;
-    for (const id of ids) {
-      const cached = getCachedTags(id);
-      if (cached) {
-        tagMap.set(id, cached);
-      } else {
-        if (!tagMap.has(id)) tagMap.set(id, undefined);
-        needsFetch = true;
-      }
-    }
-    if (!needsFetch) return;
-
-    tagAbort?.abort();
-    const ctrl = new AbortController();
-    tagAbort = ctrl;
-    tagFetching = true;
-    tagFetchDone = 0;
-    tagFetchTotal = ids.length;
-    try {
-      const result = await fetchTagsBulk(ids, {
-        concurrency: 8,
-        signal: ctrl.signal,
-        onProgress: (done, total) => {
-          if (tagAbort !== ctrl) return;
-          tagFetchDone = done;
-          tagFetchTotal = total;
-        },
-      });
-      if (ctrl.signal.aborted) return;
-      for (const [id, tags] of result) tagMap.set(id, tags);
-    } finally {
-      if (tagAbort === ctrl) {
-        tagAbort = null;
-        tagFetching = false;
-      }
-    }
-  }
 
   let fetchSeq = 0;
 
@@ -211,23 +109,16 @@
     error = null;
     try {
       if (rankShort) {
-        const apiGenre = SHORT_GENRE_MAP[genre] ?? '';
-        const resp = await invoke<{
-          items: RankingItem[];
-          totalCount: number;
-          hasNext: boolean;
-        }>('search_short_ranking', {
+        const resp = await searchShortRanking({
           sortKey: shortSort,
-          genre: apiGenre === '' ? null : apiGenre,
+          genre: shortGenreParam(genre),
           page,
-          pageSize: 50,
+          pageSize: SHORT_RANKING_PAGE_SIZE,
         });
         if (seq !== fetchSeq) return;
         items = resp.items;
         hasNext = resp.hasNext;
-        const sortLabel = SHORT_SORTS.find((s) => s.value === shortSort)?.label ?? shortSort;
-        const genreLabel = GENRES.find((g) => g.value === genre)?.label ?? '';
-        label = `ショート - ${genreLabel} - ${sortLabel}`;
+        label = shortRankingLabel(genre, shortSort);
       } else {
         const genreKey = GENRE_KEY_BY_NAME[genre];
         const parsed = await fetchRankingPage(genreKey, term, page);
@@ -249,13 +140,13 @@
   }
 
   function onChangeGenre(g: GenreName) {
-    if (rankShort && !(g in SHORT_GENRE_MAP)) return;
+    if (rankShort && !isShortGenre(g)) return;
     genre = g;
     page = 1;
     void runFetch();
   }
 
-  function onChangeTerm(t: Term) {
+  function onChangeTerm(t: RankingTerm) {
     term = t;
     page = 1;
     void runFetch();
@@ -270,7 +161,7 @@
   function onToggleShort() {
     rankShort = !rankShort;
     page = 1;
-    if (rankShort && !(genre in SHORT_GENRE_MAP)) genre = 'all';
+    if (rankShort && !isShortGenre(genre)) genre = 'all';
     void runFetch();
   }
 
@@ -327,13 +218,13 @@
 
   <div class="controls">
     <div class="genre-chips">
-      {#each GENRES as g (g.value)}
+      {#each RANKING_GENRES as g (g.value)}
         <button
           class="chip"
           class:active={genre === g.value}
-          class:disabled={rankShort && !(g.value in SHORT_GENRE_MAP)}
-          disabled={rankShort && !(g.value in SHORT_GENRE_MAP)}
-          title={rankShort && !(g.value in SHORT_GENRE_MAP)
+          class:disabled={rankShort && !isShortGenre(g.value)}
+          disabled={rankShort && !isShortGenre(g.value)}
+          title={rankShort && !isShortGenre(g.value)
             ? 'このジャンルはショートで指定できません'
             : ''}
           onclick={() => onChangeGenre(g.value)}
@@ -346,7 +237,7 @@
     <div class="row">
       {#if rankShort}
         <div class="term-tabs">
-          {#each SHORT_SORTS as s (s.value)}
+          {#each SHORT_RANKING_SORTS as s (s.value)}
             <button
               class="tab"
               class:active={shortSort === s.value}
@@ -358,7 +249,7 @@
         </div>
       {:else}
         <div class="term-tabs">
-          {#each TERMS as t (t.value)}
+          {#each RANKING_TERMS as t (t.value)}
             <button
               class="tab"
               class:active={term === t.value}
@@ -394,9 +285,9 @@
     <div class="error" role="alert">エラー: {error}</div>
   {/if}
 
-  {#if tagFetching}
+  {#if tagLoader.fetching}
     <div class="tag-progress">
-      タグ取得中… {tagFetchDone} / {tagFetchTotal}
+      タグ取得中… {tagLoader.done} / {tagLoader.total}
     </div>
   {/if}
 
@@ -417,17 +308,15 @@
 
     <ol class="ranking">
       {#each displayed as item, i (item.id)}
+        {@const thumbUrl = rankingThumbnailUrl(item)}
         <li class="rank-item">
-          <span class="rank-num">{i + 1 + (page - 1) * (rankShort ? 50 : 100)}</span>
+          <span class="rank-num">{rankNumber(i, page, rankShort)}</span>
 
-          {#if item.thumbnail?.url ?? item.thumbnail?.listingUrl ?? item.thumbnail?.middleUrl}
+          {#if thumbUrl}
             <a href="/video/{item.id}?from=ranking">
               <img
                 class="thumb"
-                src={item.thumbnail?.url ??
-                  item.thumbnail?.listingUrl ??
-                  item.thumbnail?.middleUrl ??
-                  ''}
+                src={thumbUrl ?? ''}
                 alt=""
                 loading="lazy"
                 decoding="async"
@@ -542,11 +431,7 @@
                 contentId: item.id,
                 videoId: item.id,
                 title: item.title,
-                thumbnailUrl:
-                  item.thumbnail?.url ??
-                  item.thumbnail?.listingUrl ??
-                  item.thumbnail?.middleUrl ??
-                  null,
+                thumbnailUrl: thumbUrl ?? null,
                 lengthSeconds: item.duration ?? null,
                 viewCounter: item.count?.view ?? null,
                 source: 'ranking',

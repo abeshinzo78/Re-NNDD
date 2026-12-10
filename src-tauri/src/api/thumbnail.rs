@@ -5,17 +5,20 @@ use reqwest::header;
 use serde_json::Value;
 
 use crate::api::auth::SessionStore;
+use crate::api::nvapi::{
+    self, FRONTEND_ID, FRONTEND_VERSION, NICOVIDEO_ORIGIN, NICOVIDEO_REFERER, NVAPI_BASE,
+};
 use crate::api::thumbinfo::{
     parse_thumbinfo_outcome, ThumbinfoOutcome, ACCEPT as THUMBINFO_ACCEPT,
 };
-use crate::api::video::{random_action_track_id, BROWSER_UA, FRONTEND_ID, FRONTEND_VERSION};
+use crate::api::video::random_action_track_id;
 use crate::error::ApiError;
+use crate::util::json::non_empty_str;
 
 const THUMBINFO_BASE: &str = "https://ext.nicovideo.jp";
-const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
 const WATCH_BASE: &str = "https://www.nicovideo.jp";
 const CDN_BASE: &str = "https://nicovideo.cdn.nimg.jp";
-const NICOVIDEO_ORIGIN: &str = "https://www.nicovideo.jp";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThumbResolution {
@@ -50,12 +53,7 @@ impl ThumbnailResolver {
         cdn_base: &str,
         session: Arc<SessionStore>,
     ) -> Result<Self, ApiError> {
-        let http = reqwest::Client::builder()
-            .user_agent(BROWSER_UA)
-            .gzip(true)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        let http = nvapi::build_http_with_timeouts(nvapi::CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
         Ok(Self {
             http,
             thumbinfo_base: thumbinfo_base.trim_end_matches('/').to_string(),
@@ -112,11 +110,11 @@ impl ThumbnailResolver {
 
     async fn thumbinfo_candidate(&self, video_id: &str) -> ThumbinfoOutcome {
         let url = format!("{}/api/getthumbinfo/{video_id}", self.thumbinfo_base);
-        let mut req = self.http.get(&url).header(header::ACCEPT, THUMBINFO_ACCEPT);
-        if let Some(cookie) = self.session.cookie_header() {
-            req = req.header(header::COOKIE, cookie);
-        }
-        let resp = match req.send().await {
+        let req = self.http.get(&url).header(header::ACCEPT, THUMBINFO_ACCEPT);
+        let resp = match nvapi::with_cookie(req, self.session.cookie_header())
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(_) => return ThumbinfoOutcome::Unknown,
         };
@@ -132,20 +130,12 @@ impl ThumbnailResolver {
     async fn watch_v4_thumbs(&self, video_id: &str) -> Option<WatchThumbs> {
         let url = format!("{}/v4/watch/{video_id}", self.nvapi_base);
         let body = serde_json::json!({ "actionTrackId": random_action_track_id() });
-        let mut req = self
-            .http
-            .post(&url)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json")
-            .header(header::REFERER, format!("{NICOVIDEO_ORIGIN}/"))
-            .header("X-Frontend-Id", FRONTEND_ID)
-            .header("X-Frontend-Version", FRONTEND_VERSION)
-            .header("X-Request-With", NICOVIDEO_ORIGIN)
-            .header("X-Niconico-Language", "ja-jp");
-        if let Some(cookie) = self.session.session_cookie() {
-            req = req.header(header::COOKIE, cookie);
-        }
-        let resp = req.json(&body).send().await.ok()?;
+        let req = nvapi::with_watch_api_headers(self.http.post(&url));
+        let resp = nvapi::with_cookie(req, self.session.session_cookie())
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -167,7 +157,7 @@ impl ThumbnailResolver {
             .http
             .get(&url)
             .header(header::ACCEPT, "application/json, */*;q=0.8")
-            .header(header::REFERER, format!("{NICOVIDEO_ORIGIN}/"))
+            .header(header::REFERER, NICOVIDEO_REFERER)
             .header("X-Frontend-Id", FRONTEND_ID)
             .header("X-Frontend-Version", FRONTEND_VERSION)
             .header("X-Request-With", NICOVIDEO_ORIGIN)
@@ -233,14 +223,7 @@ impl ThumbnailResolver {
 
 fn pick(thumb: &Value, keys: &[&str]) -> Vec<String> {
     keys.iter()
-        .filter_map(|k| {
-            thumb
-                .get(*k)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        })
+        .filter_map(|k| non_empty_str(thumb.get(*k)))
         .collect()
 }
 

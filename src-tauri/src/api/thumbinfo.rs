@@ -1,8 +1,5 @@
-use std::sync::OnceLock;
-
-use regex::Regex;
-
-use crate::api::video::html_unescape;
+use crate::util::html::html_unescape;
+use crate::util::static_regex;
 
 pub const ACCEPT: &str = "application/xml, text/xml, */*;q=0.8";
 
@@ -54,42 +51,13 @@ pub struct ThumbTag {
     pub is_locked: bool,
 }
 
-fn status_regex() -> &'static Regex {
-    #[allow(clippy::expect_used)]
-    fn build() -> Regex {
-        Regex::new(r#"<nicovideo_thumb_response[^>]*\bstatus="([a-z]+)""#)
-            .expect("static regex compiles")
-    }
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(build)
-}
-
-fn error_code_regex() -> &'static Regex {
-    #[allow(clippy::expect_used)]
-    fn build() -> Regex {
-        Regex::new(r"<error>\s*<code>\s*([A-Z_]+)\s*</code>").expect("static regex compiles")
-    }
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(build)
-}
-
-fn tags_block_regex() -> &'static Regex {
-    #[allow(clippy::expect_used)]
-    fn build() -> Regex {
-        Regex::new(r#"(?s)<tags\b([^>]*)>(.*?)</tags>"#).expect("static regex compiles")
-    }
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(build)
-}
-
-fn tag_regex() -> &'static Regex {
-    #[allow(clippy::expect_used)]
-    fn build() -> Regex {
-        Regex::new(r#"(?s)<tag\b([^>]*)>(.*?)</tag>"#).expect("static regex compiles")
-    }
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(build)
-}
+static_regex!(
+    status_regex,
+    r#"<nicovideo_thumb_response[^>]*\bstatus="([a-z]+)""#
+);
+static_regex!(error_code_regex, r"<error>\s*<code>\s*([A-Z_]+)\s*</code>");
+static_regex!(tags_block_regex, r#"(?s)<tags\b([^>]*)>(.*?)</tags>"#);
+static_regex!(tag_regex, r#"(?s)<tag\b([^>]*)>(.*?)</tag>"#);
 
 pub fn parse_thumbinfo_tags(xml: &str) -> Option<Vec<ThumbTag>> {
     let status = status_regex().captures(xml)?.get(1)?.as_str();

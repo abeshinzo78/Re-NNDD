@@ -4,12 +4,9 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use crate::api::auth::SessionStore;
+use crate::api::nvapi::{BROWSER_UA, DOMAND_FETCH_HEADERS, NICOVIDEO_REFERER};
 use crate::downloader::tools;
 use crate::error::ApiError;
-
-const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
-    (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
-const NICO_REFERER: &str = "https://www.nicovideo.jp/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MuxOutcome {
@@ -25,16 +22,10 @@ fn session_cookie_header(app: Option<&tauri::AppHandle>) -> Option<String> {
 }
 
 fn domand_headers(cookie_header: Option<&str>) -> String {
-    let mut headers = String::from(
-        "Accept: */*\r\n\
-         Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n\
-         sec-fetch-mode: cors\r\n\
-         sec-fetch-site: same-site\r\n\
-         sec-fetch-dest: empty\r\n\
-         sec-ch-ua: \"Chromium\";v=\"130\", \"Not?A_Brand\";v=\"99\"\r\n\
-         sec-ch-ua-mobile: ?0\r\n\
-         sec-ch-ua-platform: \"Linux\"\r\n",
-    );
+    let mut headers: String = DOMAND_FETCH_HEADERS
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
     if let Some(cookie) = cookie_header {
         headers.push_str("Cookie: ");
         headers.push_str(cookie);
@@ -47,7 +38,7 @@ fn apply_domand_http_options(cmd: &mut tokio::process::Command, cookie_header: O
     cmd.arg("-user_agent")
         .arg(BROWSER_UA)
         .arg("-referer")
-        .arg(NICO_REFERER)
+        .arg(NICOVIDEO_REFERER)
         .arg("-headers")
         .arg(domand_headers(cookie_header));
 }
@@ -59,7 +50,7 @@ pub async fn remux(
     output: &Path,
 ) -> Result<MuxOutcome, ApiError> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return Ok(MuxOutcome::FfmpegNotFound);
     }
     if output.exists() {
@@ -101,7 +92,7 @@ pub async fn extract_frame(
     seek_sec: f64,
 ) -> Option<Vec<u8>> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return None;
     }
 
@@ -158,7 +149,7 @@ pub async fn extract_frame_from_url(
     seek_sec: f64,
 ) -> Option<Vec<u8>> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return None;
     }
     let cookie_header = session_cookie_header(app);
@@ -231,7 +222,7 @@ pub struct ProbeInfo {
 
 pub async fn probe_video(app: Option<&tauri::AppHandle>, video: &Path) -> Option<ProbeInfo> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return None;
     }
     let mut cmd = tools::tokio_command(&ff.command);
@@ -305,6 +296,23 @@ fn find_dimensions(line: &str) -> Option<(u32, u32)> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn domand_headers_mimic_the_browser_player() {
+        let expected = "Accept: */*\r\n\
+             Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n\
+             sec-fetch-mode: cors\r\n\
+             sec-fetch-site: same-site\r\n\
+             sec-fetch-dest: empty\r\n\
+             sec-ch-ua: \"Chromium\";v=\"130\", \"Not?A_Brand\";v=\"99\"\r\n\
+             sec-ch-ua-mobile: ?0\r\n\
+             sec-ch-ua-platform: \"Linux\"\r\n";
+        assert_eq!(domand_headers(None), expected);
+        assert_eq!(
+            domand_headers(Some("user_session=a; domand_bid=b")),
+            format!("{expected}Cookie: user_session=a; domand_bid=b\r\n")
+        );
+    }
 
     #[test]
     fn parse_probe_extracts_dims_and_duration() {

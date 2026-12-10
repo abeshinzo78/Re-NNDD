@@ -1,6 +1,6 @@
 import type NiconiComments from '@xpadev-net/niconicomments';
 
-import { buildConfigOverride } from './comments';
+import { buildConfigOverride } from '../player/niconiComments';
 
 export type CommentMode = 'default' | 'html5' | 'flash';
 

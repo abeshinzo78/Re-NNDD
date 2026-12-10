@@ -1,14 +1,16 @@
-use std::net::IpAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::library::db::LibraryHandle;
-use crate::library::query::{self as lib_query, LibraryQuery};
+use crate::library::query::{self as lib_query, LibraryQuery, LibraryVideoRow, QueryResult};
 use crate::library::settings as lib_settings;
 use crate::plugins::runtime::PluginRuntime;
 
@@ -31,6 +33,32 @@ pub enum DispatchError {
 impl DispatchError {
     pub fn into_string(self) -> String {
         self.to_string()
+    }
+
+    fn invalid(action: &str, message: impl Into<String>) -> Self {
+        Self::InvalidPayload {
+            action: action.into(),
+            message: message.into(),
+        }
+    }
+
+    fn upstream(error: impl std::fmt::Display) -> Self {
+        Self::Upstream(error.to_string())
+    }
+}
+
+fn parse_payload<T: DeserializeOwned>(action: &str, payload: Value) -> Result<T, DispatchError> {
+    serde_json::from_value(payload).map_err(|e| DispatchError::invalid(action, e.to_string()))
+}
+
+fn parse_optional_payload<T: DeserializeOwned + Default>(
+    action: &str,
+    payload: Value,
+) -> Result<T, DispatchError> {
+    if payload.is_null() {
+        Ok(T::default())
+    } else {
+        parse_payload(action, payload)
     }
 }
 
@@ -85,6 +113,11 @@ pub async fn dispatch(
     }
 }
 
+const NET_FETCH: &str = "net.fetch";
+const NET_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const NET_FETCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const NET_FETCH_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NetFetchReq {
@@ -92,76 +125,34 @@ struct NetFetchReq {
     #[serde(default)]
     method: Option<String>,
     #[serde(default)]
-    headers: Option<std::collections::HashMap<String, String>>,
+    headers: Option<HashMap<String, String>>,
     #[serde(default)]
     body: Option<String>,
 }
 
 async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
-    let req: NetFetchReq =
-        serde_json::from_value(payload).map_err(|e| DispatchError::InvalidPayload {
-            action: "net.fetch".into(),
-            message: e.to_string(),
-        })?;
-    let parsed = url::Url::parse(&req.url).map_err(|e| DispatchError::InvalidPayload {
-        action: "net.fetch".into(),
-        message: format!("url parse: {e}"),
-    })?;
+    let req: NetFetchReq = parse_payload(NET_FETCH, payload)?;
+    let parsed = url::Url::parse(&req.url)
+        .map_err(|e| DispatchError::invalid(NET_FETCH, format!("url parse: {e}")))?;
     if parsed.scheme() != "https" {
-        return Err(DispatchError::InvalidPayload {
-            action: "net.fetch".into(),
-            message: "url must use https scheme".into(),
-        });
+        return Err(DispatchError::invalid(
+            NET_FETCH,
+            "url must use https scheme",
+        ));
     }
     let host = parsed
         .host_str()
-        .ok_or_else(|| DispatchError::InvalidPayload {
-            action: "net.fetch".into(),
-            message: "url has no host".into(),
-        })?;
+        .ok_or_else(|| DispatchError::invalid(NET_FETCH, "url has no host"))?;
     if let Some(reason) = host_is_disallowed(host) {
-        return Err(DispatchError::InvalidPayload {
-            action: "net.fetch".into(),
-            message: format!("host blocked by SSRF guard ({reason})"),
-        });
+        return Err(DispatchError::invalid(
+            NET_FETCH,
+            format!("host blocked by SSRF guard ({reason})"),
+        ));
     }
     let port = parsed.port_or_known_default().unwrap_or(443);
-    let lookup_target = format!("{host}:{port}");
-    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host(&lookup_target)
-        .await
-        .map_err(|e| DispatchError::Upstream(format!("dns resolve {host}: {e}")))?
-        .collect();
-    if resolved.is_empty() {
-        return Err(DispatchError::Upstream(format!(
-            "dns: no addresses for {host}"
-        )));
-    }
-    for addr in &resolved {
-        if ip_is_private(addr.ip()) {
-            return Err(DispatchError::InvalidPayload {
-                action: "net.fetch".into(),
-                message: format!(
-                    "host {host} resolves to private/loopback IP {} (SSRF guard)",
-                    addr.ip()
-                ),
-            });
-        }
-    }
-    let method = req.method.as_deref().unwrap_or("GET").to_uppercase();
-    let method = match method.as_str() {
-        "GET" => reqwest::Method::GET,
-        "POST" => reqwest::Method::POST,
-        "PUT" => reqwest::Method::PUT,
-        "PATCH" => reqwest::Method::PATCH,
-        "DELETE" => reqwest::Method::DELETE,
-        "HEAD" => reqwest::Method::HEAD,
-        other => {
-            return Err(DispatchError::InvalidPayload {
-                action: "net.fetch".into(),
-                message: format!("unsupported method: {other}"),
-            })
-        }
-    };
+    let resolved = resolve_public_addrs(host, port).await?;
+    let method = parse_method(req.method.as_deref())?;
+
     let mut client_builder = reqwest::Client::builder()
         .user_agent("Re-NNDD-plugin/0.1")
         .timeout(NET_FETCH_TIMEOUT)
@@ -174,16 +165,14 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
         .build()
         .map_err(|e| DispatchError::Upstream(format!("reqwest build: {e}")))?;
     let mut builder = client.request(method, parsed.as_str());
-    if let Some(h) = req.headers {
-        for (k, v) in h {
-            if !is_safe_request_header(&k) {
-                return Err(DispatchError::InvalidPayload {
-                    action: "net.fetch".into(),
-                    message: format!("disallowed header: {k}"),
-                });
-            }
-            builder = builder.header(k, v);
+    for (k, v) in req.headers.into_iter().flatten() {
+        if !is_safe_request_header(&k) {
+            return Err(DispatchError::invalid(
+                NET_FETCH,
+                format!("disallowed header: {k}"),
+            ));
         }
+        builder = builder.header(k, v);
     }
     if let Some(body) = req.body {
         builder = builder.body(body);
@@ -193,13 +182,64 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
         .await
         .map_err(|e| DispatchError::Upstream(format!("request: {e}")))?;
     let status = resp.status().as_u16();
-    let mut headers = serde_json::Map::new();
-    for (k, v) in resp.headers().iter() {
-        if let Ok(s) = v.to_str() {
-            headers.insert(k.as_str().to_string(), Value::String(s.to_string()));
-        }
+    let headers: serde_json::Map<String, Value> = resp
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| {
+            let value = v.to_str().ok()?;
+            Some((k.as_str().to_string(), Value::String(value.to_string())))
+        })
+        .collect();
+    let body = read_limited_body(resp).await?;
+    Ok(json!({
+        "status": status,
+        "headers": Value::Object(headers),
+        "bodyBase64": BASE64.encode(&body)
+    }))
+}
+
+async fn resolve_public_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, DispatchError> {
+    let lookup_target = format!("{host}:{port}");
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host(&lookup_target)
+        .await
+        .map_err(|e| DispatchError::Upstream(format!("dns resolve {host}: {e}")))?
+        .collect();
+    if resolved.is_empty() {
+        return Err(DispatchError::Upstream(format!(
+            "dns: no addresses for {host}"
+        )));
     }
-    let mut resp = resp;
+    if let Some(addr) = resolved.iter().find(|addr| ip_is_private(addr.ip())) {
+        return Err(DispatchError::invalid(
+            NET_FETCH,
+            format!(
+                "host {host} resolves to private/loopback IP {} (SSRF guard)",
+                addr.ip()
+            ),
+        ));
+    }
+    Ok(resolved)
+}
+
+fn parse_method(method: Option<&str>) -> Result<reqwest::Method, DispatchError> {
+    let method = method.unwrap_or("GET").to_uppercase();
+    Ok(match method.as_str() {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "PATCH" => reqwest::Method::PATCH,
+        "DELETE" => reqwest::Method::DELETE,
+        "HEAD" => reqwest::Method::HEAD,
+        other => {
+            return Err(DispatchError::invalid(
+                NET_FETCH,
+                format!("unsupported method: {other}"),
+            ))
+        }
+    })
+}
+
+async fn read_limited_body(mut resp: reqwest::Response) -> Result<Vec<u8>, DispatchError> {
     let mut acc: Vec<u8> = Vec::new();
     loop {
         match resp.chunk().await {
@@ -212,21 +252,11 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
                 }
                 acc.extend_from_slice(&chunk);
             }
-            Ok(None) => break,
+            Ok(None) => return Ok(acc),
             Err(e) => return Err(DispatchError::Upstream(format!("read body: {e}"))),
         }
     }
-    let body_b64 = BASE64.encode(&acc);
-    Ok(json!({
-        "status": status,
-        "headers": Value::Object(headers),
-        "bodyBase64": body_b64
-    }))
 }
-
-const NET_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
-const NET_FETCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const NET_FETCH_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 fn host_is_disallowed(host: &str) -> Option<&'static str> {
     let lowered = host.to_ascii_lowercase();
@@ -287,6 +317,47 @@ fn is_safe_request_header(name: &str) -> bool {
     )
 }
 
+fn plugin_video_json(v: LibraryVideoRow) -> Value {
+    json!({
+        "videoId": v.id,
+        "title": v.title,
+        "durationSec": v.duration_sec,
+        "postedAt": v.posted_at,
+        "downloadedAt": v.downloaded_at,
+        "uploaderId": v.uploader_id,
+        "uploaderName": v.uploader_name,
+        "thumbnailUrl": v.thumbnail_url,
+        "tags": v.tags,
+    })
+}
+
+fn newest_first_query(limit: Option<i64>, offset: Option<i64>) -> LibraryQuery {
+    let limit = limit.unwrap_or(50).clamp(1, 200) as u32;
+    let offset = offset.unwrap_or(0).clamp(0, u32::MAX as i64) as u32;
+    LibraryQuery {
+        sort_by: Some("downloaded_at".into()),
+        sort_order: Some("desc".into()),
+        offset: Some(offset),
+        limit: Some(limit),
+        ..LibraryQuery::default()
+    }
+}
+
+async fn query_video_page(
+    library: &Arc<LibraryHandle>,
+    q: &LibraryQuery,
+) -> Result<Value, DispatchError> {
+    let conn = library.lock().await;
+    let res: QueryResult = lib_query::query_videos(&conn, q).map_err(DispatchError::upstream)?;
+    let items: Vec<Value> = res.items.into_iter().map(plugin_video_json).collect();
+    Ok(json!({
+        "items": items,
+        "totalCount": res.total_count,
+        "offset": res.offset,
+        "limit": res.limit,
+    }))
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct LibraryListReq {
@@ -298,58 +369,8 @@ async fn handle_library_list(
     library: &Arc<LibraryHandle>,
     payload: Value,
 ) -> Result<Value, DispatchError> {
-    let req: LibraryListReq = if payload.is_null() {
-        LibraryListReq::default()
-    } else {
-        serde_json::from_value(payload).map_err(|e| DispatchError::InvalidPayload {
-            action: "library.list".into(),
-            message: e.to_string(),
-        })?
-    };
-    let limit = req.limit.unwrap_or(50).clamp(1, 200) as u32;
-    let offset = req.offset.unwrap_or(0).clamp(0, u32::MAX as i64) as u32;
-    let q = LibraryQuery {
-        q: None,
-        tags: None,
-        tags_any: None,
-        uploader_id: None,
-        uploader_type: None,
-        min_duration: None,
-        max_duration: None,
-        resolution: None,
-        is_short: None,
-        sort_by: Some("downloaded_at".into()),
-        random_seed: None,
-        sort_order: Some("desc".into()),
-        offset: Some(offset),
-        limit: Some(limit),
-    };
-    let conn = library.lock().await;
-    let res =
-        lib_query::query_videos(&conn, &q).map_err(|e| DispatchError::Upstream(e.to_string()))?;
-    let items: Vec<Value> = res
-        .items
-        .into_iter()
-        .map(|v| {
-            json!({
-                "videoId": v.id,
-                "title": v.title,
-                "durationSec": v.duration_sec,
-                "postedAt": v.posted_at,
-                "downloadedAt": v.downloaded_at,
-                "uploaderId": v.uploader_id,
-                "uploaderName": v.uploader_name,
-                "thumbnailUrl": v.thumbnail_url,
-                "tags": v.tags,
-            })
-        })
-        .collect();
-    Ok(json!({
-        "items": items,
-        "totalCount": res.total_count,
-        "offset": res.offset,
-        "limit": res.limit,
-    }))
+    let req: LibraryListReq = parse_optional_payload("library.list", payload)?;
+    query_video_page(library, &newest_first_query(req.limit, req.offset)).await
 }
 
 #[derive(Deserialize)]
@@ -367,30 +388,28 @@ fn plugin_settings_prefix(plugin_id: &str) -> String {
     format!("plugin:{plugin_id}:")
 }
 
+fn ensure_own_setting_key(action: &str, plugin_id: &str, key: &str) -> Result<(), DispatchError> {
+    let prefix = plugin_settings_prefix(plugin_id);
+    if key.starts_with(&prefix) {
+        Ok(())
+    } else {
+        Err(DispatchError::PermissionDenied {
+            action: action.into(),
+            permission: format!("key must start with {prefix}"),
+        })
+    }
+}
+
 async fn handle_settings_get(
     library: &Arc<LibraryHandle>,
     plugin_id: &str,
     payload: Value,
 ) -> Result<Value, DispatchError> {
-    let req: SettingsGetReq =
-        serde_json::from_value(payload).map_err(|e| DispatchError::InvalidPayload {
-            action: "settings.get".into(),
-            message: e.to_string(),
-        })?;
-    let prefix = plugin_settings_prefix(plugin_id);
-    if !req.key.starts_with(&prefix) {
-        return Err(DispatchError::PermissionDenied {
-            action: "settings.get".into(),
-            permission: format!("key must start with {prefix}"),
-        });
-    }
+    let req: SettingsGetReq = parse_payload("settings.get", payload)?;
+    ensure_own_setting_key("settings.get", plugin_id, &req.key)?;
     let conn = library.lock().await;
-    let v =
-        lib_settings::get(&conn, &req.key).map_err(|e| DispatchError::Upstream(e.to_string()))?;
-    Ok(match v {
-        Some(s) => Value::String(s),
-        None => Value::Null,
-    })
+    let v = lib_settings::get(&conn, &req.key).map_err(DispatchError::upstream)?;
+    Ok(v.map_or(Value::Null, Value::String))
 }
 
 async fn handle_settings_set(
@@ -398,21 +417,10 @@ async fn handle_settings_set(
     plugin_id: &str,
     payload: Value,
 ) -> Result<Value, DispatchError> {
-    let req: SettingsSetReq =
-        serde_json::from_value(payload).map_err(|e| DispatchError::InvalidPayload {
-            action: "settings.set".into(),
-            message: e.to_string(),
-        })?;
-    let prefix = plugin_settings_prefix(plugin_id);
-    if !req.key.starts_with(&prefix) {
-        return Err(DispatchError::PermissionDenied {
-            action: "settings.set".into(),
-            permission: format!("key must start with {prefix}"),
-        });
-    }
+    let req: SettingsSetReq = parse_payload("settings.set", payload)?;
+    ensure_own_setting_key("settings.set", plugin_id, &req.key)?;
     let conn = library.lock().await;
-    lib_settings::set(&conn, &req.key, &req.value)
-        .map_err(|e| DispatchError::Upstream(e.to_string()))?;
+    lib_settings::set(&conn, &req.key, &req.value).map_err(DispatchError::upstream)?;
     Ok(Value::Null)
 }
 
@@ -424,19 +432,19 @@ struct LibraryGetReq {
 
 fn validate_video_id(s: &str) -> Result<(), DispatchError> {
     if s.is_empty() || s.len() > 64 {
-        return Err(DispatchError::InvalidPayload {
-            action: "library.get".into(),
-            message: "videoId must be 1..=64 chars".into(),
-        });
+        return Err(DispatchError::invalid(
+            "library.get",
+            "videoId must be 1..=64 chars",
+        ));
     }
     if !s
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
     {
-        return Err(DispatchError::InvalidPayload {
-            action: "library.get".into(),
-            message: "videoId contains invalid chars".into(),
-        });
+        return Err(DispatchError::invalid(
+            "library.get",
+            "videoId contains invalid chars",
+        ));
     }
     Ok(())
 }
@@ -445,43 +453,20 @@ async fn handle_library_get(
     library: &Arc<LibraryHandle>,
     payload: Value,
 ) -> Result<Value, DispatchError> {
-    let req: LibraryGetReq =
-        serde_json::from_value(payload).map_err(|e| DispatchError::InvalidPayload {
-            action: "library.get".into(),
-            message: e.to_string(),
-        })?;
+    let req: LibraryGetReq = parse_payload("library.get", payload)?;
     validate_video_id(&req.video_id)?;
     let conn = library.lock().await;
-    let v = lib_query::get_video_by_id(&conn, &req.video_id)
-        .map_err(|e| DispatchError::Upstream(e.to_string()))?;
-    Ok(match v {
-        Some(v) => json!({
-            "videoId": v.id,
-            "title": v.title,
-            "durationSec": v.duration_sec,
-            "postedAt": v.posted_at,
-            "downloadedAt": v.downloaded_at,
-            "uploaderId": v.uploader_id,
-            "uploaderName": v.uploader_name,
-            "thumbnailUrl": v.thumbnail_url,
-            "tags": v.tags,
-        }),
-        None => Value::Null,
-    })
+    let v = lib_query::get_video_by_id(&conn, &req.video_id).map_err(DispatchError::upstream)?;
+    Ok(v.map_or(Value::Null, plugin_video_json))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
 struct LibrarySearchReq {
-    #[serde(default)]
     q: Option<String>,
-    #[serde(default)]
     tags: Option<Vec<String>>,
-    #[serde(default)]
     uploader_id: Option<String>,
-    #[serde(default)]
     limit: Option<i64>,
-    #[serde(default)]
     offset: Option<i64>,
 }
 
@@ -489,69 +474,19 @@ async fn handle_library_search(
     library: &Arc<LibraryHandle>,
     payload: Value,
 ) -> Result<Value, DispatchError> {
-    let req: LibrarySearchReq = if payload.is_null() {
-        LibrarySearchReq {
-            q: None,
-            tags: None,
-            uploader_id: None,
-            limit: None,
-            offset: None,
-        }
-    } else {
-        serde_json::from_value(payload).map_err(|e| DispatchError::InvalidPayload {
-            action: "library.search".into(),
-            message: e.to_string(),
-        })?
-    };
-    let limit = req.limit.unwrap_or(50).clamp(1, 200) as u32;
-    let offset = req.offset.unwrap_or(0).clamp(0, u32::MAX as i64) as u32;
+    let req: LibrarySearchReq = parse_optional_payload("library.search", payload)?;
     let q = LibraryQuery {
         q: req.q,
         tags: req.tags,
-        tags_any: None,
         uploader_id: req.uploader_id,
-        uploader_type: None,
-        min_duration: None,
-        max_duration: None,
-        resolution: None,
-        is_short: None,
-        sort_by: Some("downloaded_at".into()),
-        random_seed: None,
-        sort_order: Some("desc".into()),
-        offset: Some(offset),
-        limit: Some(limit),
+        ..newest_first_query(req.limit, req.offset)
     };
-    let conn = library.lock().await;
-    let res =
-        lib_query::query_videos(&conn, &q).map_err(|e| DispatchError::Upstream(e.to_string()))?;
-    let items: Vec<Value> = res
-        .items
-        .into_iter()
-        .map(|v| {
-            json!({
-                "videoId": v.id,
-                "title": v.title,
-                "durationSec": v.duration_sec,
-                "postedAt": v.posted_at,
-                "downloadedAt": v.downloaded_at,
-                "uploaderId": v.uploader_id,
-                "uploaderName": v.uploader_name,
-                "thumbnailUrl": v.thumbnail_url,
-                "tags": v.tags,
-            })
-        })
-        .collect();
-    Ok(json!({
-        "items": items,
-        "totalCount": res.total_count,
-        "offset": res.offset,
-        "limit": res.limit,
-    }))
+    query_video_page(library, &q).await
 }
 
 async fn handle_library_stats(library: &Arc<LibraryHandle>) -> Result<Value, DispatchError> {
     let conn = library.lock().await;
-    let stats = lib_query::get_stats(&conn).map_err(|e| DispatchError::Upstream(e.to_string()))?;
+    let stats = lib_query::get_stats(&conn).map_err(DispatchError::upstream)?;
     Ok(json!({
         "totalVideos": stats.total_videos,
         "totalDurationSec": stats.total_duration_sec,
@@ -575,25 +510,23 @@ fn validate_player_command(req: &PlayerCommandReq) -> Result<(), DispatchError> 
         "play" | "pause" | "toggle" | "seek" | "setRate" | "setVolume" | "toggleMute"
     );
     if !known {
-        return Err(DispatchError::InvalidPayload {
-            action: "player.command".into(),
-            message: format!("unknown kind: {}", req.kind),
-        });
+        return Err(DispatchError::invalid(
+            "player.command",
+            format!("unknown kind: {}", req.kind),
+        ));
     }
     let needs_value = matches!(req.kind.as_str(), "seek" | "setRate" | "setVolume");
     if needs_value && req.value.is_none() {
-        return Err(DispatchError::InvalidPayload {
-            action: "player.command".into(),
-            message: format!("kind={} requires `value`", req.kind),
-        });
+        return Err(DispatchError::invalid(
+            "player.command",
+            format!("kind={} requires `value`", req.kind),
+        ));
     }
-    if let Some(v) = req.value {
-        if !v.is_finite() {
-            return Err(DispatchError::InvalidPayload {
-                action: "player.command".into(),
-                message: "value must be finite".into(),
-            });
-        }
+    if req.value.is_some_and(|v| !v.is_finite()) {
+        return Err(DispatchError::invalid(
+            "player.command",
+            "value must be finite",
+        ));
     }
     Ok(())
 }
@@ -603,11 +536,7 @@ fn handle_player_command(
     plugin_id: &str,
     payload: Value,
 ) -> Result<Value, DispatchError> {
-    let req: PlayerCommandReq =
-        serde_json::from_value(payload).map_err(|e| DispatchError::InvalidPayload {
-            action: "player.command".into(),
-            message: e.to_string(),
-        })?;
+    let req: PlayerCommandReq = parse_payload("player.command", payload)?;
     validate_player_command(&req)?;
     crate::plugins::emit_event(
         app,
@@ -634,11 +563,7 @@ fn handle_notify_toast(
     plugin_id: &str,
     payload: Value,
 ) -> Result<Value, DispatchError> {
-    let req: NotifyToastReq =
-        serde_json::from_value(payload).map_err(|e| DispatchError::InvalidPayload {
-            action: "notify.toast".into(),
-            message: e.to_string(),
-        })?;
+    let req: NotifyToastReq = parse_payload("notify.toast", payload)?;
     let kind = req.kind.unwrap_or_else(|| "info".to_string());
     crate::plugins::emit_event(
         app,

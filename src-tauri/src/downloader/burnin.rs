@@ -198,7 +198,7 @@ pub async fn spawn_session(
     opacity: f64,
 ) -> Result<BurnInSession, ApiError> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return Err(ApiError::Downloader(
             "ffmpeg が見つかりません。インストールしてから再実行してください。".into(),
         ));

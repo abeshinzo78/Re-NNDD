@@ -53,7 +53,7 @@ where
     F: FnMut(f64) + Send,
 {
     let yt = tools::ytdlp(app);
-    if matches!(yt.source, tools::BinarySource::NotFound) {
+    if !yt.is_found() {
         return Err(ApiError::Downloader(
             "yt-dlp が見つかりません。\
              `bash scripts/fetch-binaries.sh` でバンドルするか、\
@@ -83,7 +83,7 @@ where
     cmd.arg("-P").arg(output_dir).args(YTDLP_STATIC_ARGS);
 
     let ff = tools::ffmpeg(app);
-    if !matches!(ff.source, tools::BinarySource::NotFound) {
+    if ff.is_found() {
         cmd.arg("--ffmpeg-location").arg(&ff.command);
     }
 

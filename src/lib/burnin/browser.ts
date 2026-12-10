@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import NiconiComments from '@xpadev-net/niconicomments';
 
 import type { PlayerComment } from '../player/types';
-import { toV1Threads } from './comments';
+import { toV1Threads } from '../player/niconiComments';
 import { buildNiconiOptions, runFrameLoop, type CommentMode, type FrameSink } from './core';
 import { burnInExport } from './exportState.svelte';
 

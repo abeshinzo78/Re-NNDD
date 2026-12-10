@@ -7,6 +7,8 @@
   import { bindShortcuts, type PlayerActions } from './shortcuts';
   import { disableSubtleCryptoOnce } from './disableSubtleCrypto';
   import { TauriHlsLoader } from './tauriHlsLoader';
+  import { pickBestLevelIndex } from './levels';
+  import { canvasHasRenderedVideoPixels, containSize, screenshotFileName } from './screenshot';
   import type { PlayerComment } from './types';
   import { extractOnlineFrame, extractVideoFrame, type Storyboard } from '$lib/api';
   import { getBool, getNum } from '$lib/stores/settings.svelte';
@@ -156,20 +158,6 @@
     }
   }
 
-  function canvasHasRenderedVideoPixels(canvas: HTMLCanvasElement): boolean {
-    const probe = document.createElement('canvas');
-    probe.width = 8;
-    probe.height = 8;
-    const probeCtx = probe.getContext('2d', { willReadFrequently: true });
-    if (!probeCtx) return false;
-    probeCtx.drawImage(canvas, 0, 0, probe.width, probe.height);
-    const { data } = probeCtx.getImageData(0, 0, probe.width, probe.height);
-    for (let i = 3; i < data.length; i += 4) {
-      if (data[i] !== 0) return true;
-    }
-    return false;
-  }
-
   async function takeScreenshot() {
     const container = stage;
     const captureComments = commentsEnabled;
@@ -220,16 +208,7 @@
     const ctx = c.getContext('2d');
     if (!ctx) return;
     if (frame) {
-      const vr = frame.width / frame.height;
-      const cr = w / h;
-      let dw: number, dh: number;
-      if (vr > cr) {
-        dw = w;
-        dh = Math.round(w / vr);
-      } else {
-        dh = h;
-        dw = Math.round(h * vr);
-      }
+      const { dw, dh } = containSize(frame.width, frame.height, w, h);
       ctx.drawImage(frame, (w - dw) / 2, (h - dh) / 2, dw, dh);
       frame.close();
     } else if (canUseVideoFallback && video) {
@@ -263,12 +242,7 @@
       }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const mm = String(Math.floor(t / 60)).padStart(2, '0');
-      const ss = String(Math.floor(t % 60)).padStart(2, '0');
-      const base = videoTitle
-        ? videoTitle.replace(/[/\\?%*:|"<>]/g, '_').slice(0, 80)
-        : 'screenshot';
-      a.download = `${base}[${videoId || 'no-id'}]${mm}-${ss}.png`;
+      a.download = screenshotFileName(videoTitle, videoId, t);
       a.href = url;
       a.click();
       URL.revokeObjectURL(url);
@@ -295,22 +269,6 @@
     if (hls !== inflight) return;
     activeHlsUrl = url;
     inflight.loadSource(url);
-  }
-
-  function pickBestLevelIndex(levels: Level[]): number {
-    if (!levels.length) return -1;
-    let bestIdx = 0;
-    let bestScore = -1;
-    levels.forEach((lv, i) => {
-      const h = lv.height ?? 0;
-      const br = lv.bitrate ?? 0;
-      const score = h * 1_000_000 + br;
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    });
-    return bestIdx;
   }
 
   function attachHls() {

@@ -17,6 +17,7 @@
   import { formatDate, formatNumber } from '$lib/format';
   import { fetchNiconicoNgSettings } from '$lib/api';
   import { getBool } from '$lib/stores/settings.svelte';
+  import { ngRulesExportFileName, ngRulesExportJson, parseNgRulesFile } from '$lib/ng/ruleFile';
 
   const TARGET_LABELS: Record<NgTargetType, string> = {
     video_title: '動画タイトル',
@@ -149,9 +150,7 @@
     if (!file) return;
     try {
       const text = await file.text();
-      const data = file.name.toLowerCase().endsWith('.csv')
-        ? parseCsv(text)
-        : (JSON.parse(text) as Partial<NgRule>[]);
+      const data = parseNgRulesFile(file.name, text);
       const added = importNgRules(data);
       importMessage = `${added} 件をインポートしました`;
     } catch (err) {
@@ -159,62 +158,12 @@
     }
   }
 
-  function parseCsv(text: string): Partial<NgRule>[] {
-    const lines = text.split(/\r?\n/).filter((l) => l.trim());
-    if (lines.length === 0) return [];
-    const header = lines[0].split(',').map((h) => h.trim());
-    const idx = (k: string) => header.indexOf(k);
-    const out: Partial<NgRule>[] = [];
-    for (let i = 1; i < lines.length; i++) {
-      const cols = splitCsvRow(lines[i]);
-      const rule: Partial<NgRule> = {
-        targetType: cols[idx('target_type')] as NgTargetType,
-        matchMode: cols[idx('match_mode')] as NgMatchMode,
-        pattern: cols[idx('pattern')],
-        scopeRanking: cols[idx('scope_ranking')] === 'true' || cols[idx('scope_ranking')] === '1',
-        scopeSearch: cols[idx('scope_search')] === 'true' || cols[idx('scope_search')] === '1',
-        scopeComment: cols[idx('scope_comment')] === 'true' || cols[idx('scope_comment')] === '1',
-        note: cols[idx('note')] || undefined,
-      };
-      out.push(rule);
-    }
-    return out;
-  }
-
-  function splitCsvRow(row: string): string[] {
-    const out: string[] = [];
-    let cur = '';
-    let inQ = false;
-    for (let i = 0; i < row.length; i++) {
-      const ch = row[i];
-      if (inQ) {
-        if (ch === '"' && row[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else if (ch === '"') {
-          inQ = false;
-        } else {
-          cur += ch;
-        }
-      } else if (ch === '"') {
-        inQ = true;
-      } else if (ch === ',') {
-        out.push(cur);
-        cur = '';
-      } else {
-        cur += ch;
-      }
-    }
-    out.push(cur);
-    return out;
-  }
-
   function onExport() {
-    const blob = new Blob([JSON.stringify(rules, null, 2)], { type: 'application/json' });
+    const blob = new Blob([ngRulesExportJson(rules)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nndd-ng-rules-${Date.now()}.json`;
+    a.download = ngRulesExportFileName(Date.now());
     a.click();
     URL.revokeObjectURL(url);
   }
