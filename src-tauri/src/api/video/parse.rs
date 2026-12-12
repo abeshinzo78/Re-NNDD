@@ -157,6 +157,7 @@ fn project_watch_v4(data: &Value) -> Result<WatchPageData, ApiError> {
         });
 
     let viewer = parse_viewer(data.get("viewer"));
+    let video_id = video.id.clone();
 
     Ok(WatchPageData {
         video,
@@ -166,7 +167,7 @@ fn project_watch_v4(data: &Value) -> Result<WatchPageData, ApiError> {
         domand,
         nv_comment: data
             .pointer("/comment/nvComment")
-            .and_then(parse_nv_comment),
+            .and_then(|node| parse_nv_comment(node, &video_id)),
         watch_track_id: non_empty_str(data.pointer("/client/watchTrackId")),
         series: None,
         is_guest: viewer.is_none(),
@@ -233,7 +234,7 @@ fn project_watch_data(root: &Value) -> Result<WatchPageData, ApiError> {
     let domand = response.pointer("/media/domand").and_then(parse_domand);
     let nv_comment = response
         .pointer("/comment/nvComment")
-        .and_then(parse_nv_comment);
+        .and_then(|node| parse_nv_comment(node, &video.id));
     let watch_track_id = str_value(response.pointer("/client/watchTrackId"));
 
     let series = response.get("series").and_then(|s| {
@@ -452,11 +453,12 @@ fn parse_tracks(value: Option<&Value>) -> Vec<MediaTrack> {
     })
 }
 
-fn parse_nv_comment(node: &Value) -> Option<NvCommentSetup> {
+fn parse_nv_comment(node: &Value, video_id: &str) -> Option<NvCommentSetup> {
     Some(NvCommentSetup {
         server: node.get("server")?.as_str()?.to_string(),
         thread_key: node.get("threadKey")?.as_str()?.to_string(),
         params: node.get("params").cloned().unwrap_or(Value::Null),
+        video_id: Some(video_id.to_string()).filter(|id| !id.is_empty()),
     })
 }
 
@@ -490,6 +492,7 @@ mod tests {
         let nv = data.nv_comment.expect("nvComment");
         assert_eq!(nv.server, "https://public.nvcomment.nicovideo.jp");
         assert_eq!(nv.thread_key, "tk-abcdef");
+        assert_eq!(nv.video_id.as_deref(), Some("sm9"));
     }
 
     #[test]
@@ -577,6 +580,7 @@ mod tests {
         let nv = data.nv_comment.expect("nvComment");
         assert_eq!(nv.server, "https://public.nvcomment.nicovideo.jp");
         assert_eq!(nv.params["targets"].as_array().map(Vec::len), Some(3));
+        assert_eq!(nv.video_id.as_deref(), Some("sm9"));
     }
 
     #[test]

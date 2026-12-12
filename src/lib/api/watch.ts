@@ -1,15 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { PlaybackPayload, PlayerComment } from '../player/types';
+import type { NvCommentSetup, PlaybackPayload, PlayerComment } from '../player/types';
 
 export async function preparePlayback(videoId: string): Promise<PlaybackPayload> {
   return invoke<PlaybackPayload>('prepare_playback', { videoId });
 }
 
-export async function fetchVideoComments(nvComment: {
-  server: string;
-  threadKey: string;
-  params: unknown;
-}): Promise<PlayerComment[]> {
+export async function fetchVideoComments(nvComment: NvCommentSetup): Promise<PlayerComment[]> {
   return invoke<PlayerComment[]>('fetch_video_comments', { nvComment });
 }
 

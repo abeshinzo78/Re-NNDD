@@ -6,9 +6,8 @@ import { join } from 'node:path';
 import { createCanvas, GlobalFonts, Canvas, Path2D, Image } from '@napi-rs/canvas';
 import NiconiComments from '@xpadev-net/niconicomments';
 
-import { buildNiconiOptions } from '../../src/lib/burnin/core';
-import { runFrameLoop } from '../../src/lib/burnin/core';
-import { toV1Threads } from '../../src/lib/burnin/comments';
+import { buildNiconiOptions, computeTotalFrames, runFrameLoop } from '../../src/lib/burnin/core';
+import { createNiconiComments, toV1Threads } from '../../src/lib/player/niconiComments';
 import type { FrameSink } from '../../src/lib/burnin/core';
 import type { NvCommentSetup, PlayerComment } from '../../src/lib/player/types';
 
@@ -472,9 +471,10 @@ async function main() {
   const emptyPng: Uint8Array = canvas.toBuffer('image/png');
   console.log(`[step3] empty (transparent) PNG captured: ${emptyPng.length} bytes`);
 
-  const opts = buildNiconiOptions({ format: 'v1', mode: 'default', scale: 1 });
+  const opts = buildNiconiOptions({ mode: 'default', scale: 1 });
   const threads = toV1Threads(comments);
-  const nico = new NiconiComments(canvas as never, threads as never, opts as never);
+  const renderer = new NiconiComments.internal.renderer.CanvasRenderer(canvas as never);
+  const nico = createNiconiComments(renderer, threads, opts);
   const timelineKeys = Object.keys(
     (nico as unknown as { timeline: Record<number, unknown[]> }).timeline,
   );
@@ -518,7 +518,7 @@ async function main() {
     },
   });
   const renderedTo = TO ?? durationSec;
-  const requestedFrames = Math.ceil(renderedTo - SS) * FPS;
+  const requestedFrames = computeTotalFrames(FPS, durationSec, SS, TO);
   console.log(
     `[step3] frame loop done: total=${total} drawn=${framesDrawn} empty=${emptyFrames} ` +
       `requested=${requestedFrames} sinkClosedAt=${sinkClosedAt} ` +

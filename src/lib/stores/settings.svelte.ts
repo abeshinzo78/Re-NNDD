@@ -132,6 +132,59 @@ export const SETTING_DEFS = [
     step: 0.05,
     order: 20,
   },
+  {
+    key: 'comment.mode',
+    label: 'コメントの描画モード',
+    description:
+      'HTML5 互換は現行のニコニコ公式プレイヤーと同じ描き方。自動は投稿日時から Flash 時代のコメントを Flash 風に描き分ける (昔のコメントアートの再現向け)',
+    section: 'comment',
+    default: 'html5',
+    kind: 'select',
+    options: [
+      { value: 'html5', label: 'HTML5 互換 (現行プレイヤー)' },
+      { value: 'default', label: '自動 (投稿日時で Flash / HTML5 を切り替え)' },
+      { value: 'flash', label: 'Flash 風' },
+    ],
+    order: 30,
+  },
+  {
+    key: 'comment.keep_ca',
+    label: 'コメントアートの崩れを抑える',
+    description:
+      'コメントアート (CA) を投稿したと推定されるユーザーのコメントを別の層で配置して、ほかのコメントに押されて CA が崩れるのを抑える',
+    section: 'comment',
+    default: false,
+    kind: 'bool',
+    order: 40,
+  },
+  {
+    key: 'comment.scale',
+    label: 'コメントの大きさ',
+    description:
+      '1.0 で公式と同じ大きさ。変えるとコメントアートが崩れやすいので「コメントアートの崩れを抑える」との併用がおすすめ',
+    section: 'comment',
+    default: 1.0,
+    kind: 'number',
+    min: 0.5,
+    max: 2.0,
+    step: 0.05,
+    order: 50,
+  },
+  {
+    key: 'comment.renderer',
+    label: 'コメントの描画方式',
+    description:
+      '自動は Windows (WebView2) では WebGL2 で描き (使えなければ Canvas 2D)、macOS / Linux では Canvas 2D にする。表示が乱れる時は Canvas 2D を選ぶ',
+    section: 'comment',
+    default: 'auto',
+    kind: 'select',
+    options: [
+      { value: 'auto', label: '自動' },
+      { value: 'webgl2', label: 'WebGL2' },
+      { value: 'canvas2d', label: 'Canvas 2D' },
+    ],
+    order: 60,
+  },
 
   {
     key: 'ng.niconico_import_enabled',

@@ -8,7 +8,7 @@
 ## 何を検証するか
 
 本番 (Tauri WebView) と **同じ共有コア** (`src/lib/burnin/core.ts` +
-`src/lib/burnin/comments.ts`) を使って、`@xpadev-net/niconicomments` で 1 フレーム
+`src/lib/player/niconiComments.ts`) を使って、`@xpadev-net/niconicomments` で 1 フレーム
 ずつ描画し、**Rust 側 (`src-tauri/src/downloader/burnin.rs`) と寸分違わぬ ffmpeg
 フィルタ**で元動画へオーバーレイします。つまり「座標・サイズ・色・流れ」の決定を
 niconicomments 本体へ完全委譲していること=旧来の独自 ASS 実装のズレが解消されて
@@ -19,7 +19,7 @@ niconicomments 本体へ完全委譲していること=旧来の独自 ASS 実�
 - `api/video.rs` … watch ページ取得 → `server-response` meta 抽出 → `html_unescape`
 - `api/comment.rs` … `POST {server}/v1/threads` (nvComment v1)
 - `downloader/burnin.rs` … `overlay_filter()` / `spawn_session()` の ffmpeg 引数
-- `lib/burnin/core.ts` + `comments.ts` … 共有フレームループ / v1 変換 (本番と同一)
+- `lib/burnin/core.ts` + `lib/player/niconiComments.ts` … 共有フレームループ / v1 変換 (本番と同一)
 
 ## 前提
 

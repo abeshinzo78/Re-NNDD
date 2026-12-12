@@ -1,10 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
-import NiconiComments from '@xpadev-net/niconicomments';
+import type NiconiComments from '@xpadev-net/niconicomments';
 
 import type { PlayerComment } from '../player/types';
-import { toV1Threads } from '../player/niconiComments';
-import { buildNiconiOptions, runFrameLoop, type CommentMode, type FrameSink } from './core';
-import { burnInExport } from './exportState.svelte';
+import {
+  buildNiconiOptions,
+  createCommentRenderer,
+  createNiconiComments,
+  toV1Threads,
+} from '../player/niconiComments';
+import { runFrameLoop, type CommentMode, type FrameSink } from './core';
 
 const FLAG_FRAME = 0;
 const FLAG_EMPTY = 1;
@@ -17,6 +21,8 @@ export type BurnInStart = {
   fps: number;
   durationSec: number;
   totalFrames: number;
+  startSec?: number;
+  endSec?: number;
 };
 
 export type BurnInFinish = {
@@ -41,6 +47,11 @@ export type BurnInExportOptions = {
   fps?: number;
   outputDir?: string;
   mode?: CommentMode;
+  keepCA?: boolean;
+  showCollision?: boolean;
+  showCommentCount?: boolean;
+  startSec?: number;
+  endSec?: number;
   onProgress?: (rendered: number, total: number, phase: 'render' | 'encode') => void;
   signal?: AbortSignal;
 };
@@ -111,6 +122,8 @@ export async function runBurnInExport(opts: BurnInExportOptions): Promise<BurnIn
       fps: opts.fps,
       opacity: opts.opacity,
       outputDir: opts.outputDir,
+      startSec: opts.startSec,
+      endSec: opts.endSec,
     },
   });
 
@@ -118,22 +131,26 @@ export async function runBurnInExport(opts: BurnInExportOptions): Promise<BurnIn
   const canvas = document.createElement('canvas');
   canvas.width = start.width;
   canvas.height = start.height;
-  canvas.getContext('2d');
 
   let nico: NiconiComments | null = null;
-  burnInExport.begin();
   try {
-    const emptyPng = await canvasToPng(canvas);
+    // PNG 化 (toBlob) を確実にするため、焼き込みは常に Canvas 2D で描く
+    const renderer = createCommentRenderer(canvas, 'canvas2d');
+    const target = renderer.canvas;
+    const emptyPng = await canvasToPng(target);
     await invoke('burnin_feed', buildFrame(FLAG_SET_EMPTY, sessionId, emptyPng));
 
-    nico = new NiconiComments(
-      canvas,
-      toV1Threads(opts.comments) as never,
+    nico = createNiconiComments(
+      renderer,
+      toV1Threads(opts.comments),
       buildNiconiOptions({
-        format: 'v1',
         mode: opts.mode ?? 'default',
         scale: opts.fontScale ?? 1,
-      }) as never,
+        keepCA: opts.keepCA ?? false,
+        showCollision: opts.showCollision ?? false,
+        showCommentCount: opts.showCommentCount ?? false,
+        lazy: false,
+      }),
     );
 
     const sink: FrameSink = {
@@ -147,9 +164,11 @@ export async function runBurnInExport(opts: BurnInExportOptions): Promise<BurnIn
 
     await runFrameLoop({
       nico,
-      toPng: () => canvasToPng(canvas),
+      toPng: () => canvasToPng(target),
       fps: start.fps,
       durationSec: start.durationSec,
+      ssSec: start.startSec ?? opts.startSec,
+      toSec: start.endSec ?? opts.endSec,
       sink,
       onProgress: (rendered, total) => opts.onProgress?.(rendered, total, 'render'),
       shouldAbort: () => opts.signal?.aborted ?? false,
@@ -176,9 +195,8 @@ export async function runBurnInExport(opts: BurnInExportOptions): Promise<BurnIn
     }
     throw e;
   } finally {
-    burnInExport.end();
     try {
-      (nico as unknown as { destroy?: () => void } | null)?.destroy?.();
+      nico?.destroy();
     } catch {
       /* ignore */
     }

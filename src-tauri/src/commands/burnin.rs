@@ -18,9 +18,11 @@ use super::{app_data_dir, existing_path, validate_video_id, video_dir};
 #[serde(rename_all = "camelCase")]
 pub struct BurnInStartOptions {
     pub width: Option<u32>,
-    pub fps: Option<u32>,
+    pub fps: Option<f64>,
     pub opacity: Option<f64>,
     pub output_dir: Option<String>,
+    pub start_sec: Option<f64>,
+    pub end_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,9 +31,11 @@ pub struct BurnInStart {
     pub session_id: String,
     pub width: u32,
     pub height: u32,
-    pub fps: u32,
+    pub fps: f64,
     pub duration_sec: f64,
     pub total_frames: u64,
+    pub start_sec: f64,
+    pub end_sec: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,9 +115,11 @@ pub async fn burnin_start(
 
     let out_w = to_even(options.width.unwrap_or(src_w).clamp(64, 3840));
     let out_h = to_even((f64::from(out_w) * 9.0 / 16.0).round() as u32).max(2);
-    let fps = options.fps.unwrap_or(30).clamp(1, 120);
+    let fps = burnin::sanitize_fps(options.fps);
     let opacity = options.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
-    let total_frames = (duration.ceil() as u64) * u64::from(fps);
+    let clip = burnin::clip_range(options.start_sec, options.end_sec, duration)
+        .map_err(AppError::Other)?;
+    let total_frames = burnin::frame_count(clip.start, clip.end, fps);
 
     let exports_dir = match options
         .output_dir
@@ -140,6 +146,7 @@ pub async fn burnin_start(
         out_h,
         fps,
         opacity,
+        clip.trim(duration),
     )
     .await
     .map_err(AppError::from)?;
@@ -164,6 +171,8 @@ pub async fn burnin_start(
         fps,
         duration_sec: duration,
         total_frames,
+        start_sec: clip.start,
+        end_sec: clip.end,
     })
 }
 

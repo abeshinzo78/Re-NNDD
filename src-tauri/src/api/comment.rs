@@ -53,15 +53,70 @@ pub trait CommentApi: Send + Sync {
     async fn fetch_comments(&self, setup: &NvCommentSetup) -> Result<Vec<Comment>, ApiError>;
 }
 
+/// threadKey の誤り・期限切れ (有効期限は発行から約 8 分) を示す threads API のエラーか。
+fn is_thread_key_error(error: &ApiError) -> bool {
+    match error {
+        ApiError::ServerError { status, message } => {
+            matches!(status, 400 | 401 | 403) && message.contains("_TOKEN")
+        }
+        _ => false,
+    }
+}
+
 pub struct ThreadsClient {
     http: reqwest::Client,
     session: std::sync::Arc<SessionStore>,
+    nvapi_base: String,
 }
 
 impl ThreadsClient {
     pub fn new(session: std::sync::Arc<SessionStore>) -> Result<Self, ApiError> {
         let http = nvapi::build_http_with_timeouts(nvapi::CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
-        Ok(Self { http, session })
+        Ok(Self {
+            http,
+            session,
+            nvapi_base: nvapi::NVAPI_BASE.to_string(),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_nvapi_base(mut self, base: String) -> Self {
+        self.nvapi_base = base;
+        self
+    }
+
+    /// コメント取得用の threadKey を専用 API から取り直す (niconicomments-convert と同じ)。
+    /// 視聴データに入っている threadKey は約 8 分で期限が切れるため、待ってから再試行する前や
+    /// INVALID_TOKEN / EXPIRED_TOKEN が返った時に使う。取れなければ None。
+    async fn refresh_thread_key(&self, setup: &NvCommentSetup) -> Option<String> {
+        let video_id = setup.video_id.as_deref().filter(|id| !id.is_empty())?;
+        let base = format!(
+            "{}/v1/comment/keys/thread",
+            self.nvapi_base.trim_end_matches('/')
+        );
+        let url = url::Url::parse_with_params(&base, &[("videoId", video_id)]).ok()?;
+        let request =
+            nvapi::with_frontend_headers(self.http.get(url)).header("X-Niconico-Language", "ja-jp");
+        let request = nvapi::with_cookie(request, self.session.cookie_header());
+        let result = async {
+            let response = request.send().await.ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            let body: Value = response.json().await.ok()?;
+            if body.pointer("/meta/status").and_then(Value::as_u64) != Some(200) {
+                return None;
+            }
+            body.pointer("/data/threadKey")
+                .and_then(Value::as_str)
+                .filter(|k| !k.is_empty())
+                .map(String::from)
+        }
+        .await;
+        if result.is_none() {
+            tracing::warn!(video_id, "failed to refresh the comment threadKey");
+        }
+        result
     }
 
     pub async fn fetch_comments_patiently(
@@ -77,8 +132,18 @@ impl ThreadsClient {
         delays: &[Duration],
     ) -> Result<Vec<Comment>, ApiError> {
         let mut attempt = 0usize;
+        let mut thread_key = setup.thread_key.clone();
+        let mut refreshed_after_token_error = false;
         loop {
-            match self.fetch_once(setup).await {
+            match self.fetch_once(setup, &thread_key).await {
+                Err(e) if is_thread_key_error(&e) && !refreshed_after_token_error => {
+                    refreshed_after_token_error = true;
+                    let Some(fresh) = self.refresh_thread_key(setup).await else {
+                        return Err(e);
+                    };
+                    tracing::info!(error = %e, "comment threadKey rejected; retrying with a fresh key");
+                    thread_key = fresh;
+                }
                 Err(e) if is_transient(&e) && attempt < delays.len() => {
                     let wait = delays[attempt];
                     attempt += 1;
@@ -89,18 +154,26 @@ impl ThreadsClient {
                         "nvcomment threads failed transiently; retrying"
                     );
                     tokio::time::sleep(wait).await;
+                    // 待っている間に threadKey が切れるので、取れるなら取り直しておく
+                    if let Some(fresh) = self.refresh_thread_key(setup).await {
+                        thread_key = fresh;
+                    }
                 }
                 other => return other,
             }
         }
     }
 
-    async fn fetch_once(&self, setup: &NvCommentSetup) -> Result<Vec<Comment>, ApiError> {
+    async fn fetch_once(
+        &self,
+        setup: &NvCommentSetup,
+        thread_key: &str,
+    ) -> Result<Vec<Comment>, ApiError> {
         let url = format!("{}/v1/threads", setup.server.trim_end_matches('/'));
 
         let body = serde_json::json!({
             "params": setup.params,
-            "threadKey": setup.thread_key,
+            "threadKey": thread_key,
             "additionals": {},
         });
 
@@ -287,7 +360,164 @@ mod tests {
             server: server.url(),
             thread_key: "tk".into(),
             params: json!({"targets": [{"id": "1", "fork": "main"}], "language": "ja-jp"}),
+            video_id: Some("sm9".into()),
         }
+    }
+
+    fn client_for(server: &mockito::Server) -> ThreadsClient {
+        ThreadsClient::new(std::sync::Arc::new(SessionStore::empty()))
+            .unwrap()
+            .with_nvapi_base(server.url())
+    }
+
+    const INVALID_TOKEN: &str = r#"{"meta":{"status":400,"errorCode":"INVALID_TOKEN"}}"#;
+    const FRESH_KEY: &str = r#"{"meta":{"status":200},"data":{"threadKey":"fresh"}}"#;
+
+    #[tokio::test]
+    async fn refreshes_a_rejected_thread_key_and_retries_once() {
+        let mut server = mockito::Server::new_async().await;
+        let rejected = server
+            .mock("POST", "/v1/threads")
+            .match_body(mockito::Matcher::PartialJson(json!({"threadKey": "tk"})))
+            .with_status(400)
+            .with_body(INVALID_TOKEN)
+            .expect(1)
+            .create_async()
+            .await;
+        let keys = server
+            .mock("GET", "/v1/comment/keys/thread")
+            .match_query(mockito::Matcher::UrlEncoded("videoId".into(), "sm9".into()))
+            .match_header("x-frontend-id", "6")
+            .with_status(200)
+            .with_body(FRESH_KEY)
+            .expect(1)
+            .create_async()
+            .await;
+        let ok = server
+            .mock("POST", "/v1/threads")
+            .match_body(mockito::Matcher::PartialJson(json!({"threadKey": "fresh"})))
+            .with_status(200)
+            .with_body(ONE_COMMENT)
+            .expect(1)
+            .create_async()
+            .await;
+        let comments = client_for(&server)
+            .fetch_with_retries(&setup_for(&server), &[])
+            .await
+            .expect("retry with the fresh key succeeds");
+        rejected.assert_async().await;
+        keys.assert_async().await;
+        ok.assert_async().await;
+        assert_eq!(comments.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn gives_up_on_a_token_error_without_a_video_id() {
+        let mut server = mockito::Server::new_async().await;
+        let rejected = server
+            .mock("POST", "/v1/threads")
+            .with_status(400)
+            .with_body(INVALID_TOKEN)
+            .expect(1)
+            .create_async()
+            .await;
+        let keys = server
+            .mock("GET", "/v1/comment/keys/thread")
+            .match_query(mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let mut setup = setup_for(&server);
+        setup.video_id = None;
+        let err = client_for(&server)
+            .fetch_with_retries(&setup, &[Duration::from_millis(10)])
+            .await
+            .unwrap_err();
+        rejected.assert_async().await;
+        keys.assert_async().await;
+        assert!(
+            matches!(err, ApiError::ServerError { status: 400, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_loop_when_the_fresh_key_is_rejected_too() {
+        let mut server = mockito::Server::new_async().await;
+        let rejected = server
+            .mock("POST", "/v1/threads")
+            .with_status(400)
+            .with_body(INVALID_TOKEN)
+            .expect(2)
+            .create_async()
+            .await;
+        let keys = server
+            .mock("GET", "/v1/comment/keys/thread")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_body(FRESH_KEY)
+            .expect(1)
+            .create_async()
+            .await;
+        let err = client_for(&server)
+            .fetch_with_retries(&setup_for(&server), &[Duration::from_millis(10)])
+            .await
+            .unwrap_err();
+        rejected.assert_async().await;
+        keys.assert_async().await;
+        assert!(
+            matches!(err, ApiError::ServerError { status: 400, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn refreshes_the_key_before_retrying_after_a_wait() {
+        let mut server = mockito::Server::new_async().await;
+        let limited = server
+            .mock("POST", "/v1/threads")
+            .match_body(mockito::Matcher::PartialJson(json!({"threadKey": "tk"})))
+            .with_status(429)
+            .expect(1)
+            .create_async()
+            .await;
+        let keys = server
+            .mock("GET", "/v1/comment/keys/thread")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_body(FRESH_KEY)
+            .expect(1)
+            .create_async()
+            .await;
+        let ok = server
+            .mock("POST", "/v1/threads")
+            .match_body(mockito::Matcher::PartialJson(json!({"threadKey": "fresh"})))
+            .with_status(200)
+            .with_body(ONE_COMMENT)
+            .expect(1)
+            .create_async()
+            .await;
+        let comments = client_for(&server)
+            .fetch_with_retries(&setup_for(&server), &[Duration::from_millis(10)])
+            .await
+            .expect("second attempt with the refreshed key succeeds");
+        limited.assert_async().await;
+        keys.assert_async().await;
+        ok.assert_async().await;
+        assert_eq!(comments.len(), 1);
+    }
+
+    #[test]
+    fn setup_without_video_id_still_deserializes() {
+        let setup: NvCommentSetup = serde_json::from_value(json!({
+            "server": "https://example.invalid",
+            "threadKey": "tk",
+            "params": {"targets": []}
+        }))
+        .unwrap();
+        assert_eq!(setup.video_id, None);
+        let back = serde_json::to_value(&setup).unwrap();
+        assert!(back.get("videoId").is_none());
     }
 
     const ONE_COMMENT: &str = r#"{"meta":{"status":200},"data":{"threads":[{"id":"1","fork":"main","comments":[{"id":"c1","no":1,"vposMs":0,"body":"x","commands":[],"userId":"u"}]}]}}"#;
@@ -309,8 +539,7 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let client = ThreadsClient::new(std::sync::Arc::new(SessionStore::empty())).unwrap();
-        let comments = client
+        let comments = client_for(&server)
             .fetch_with_retries(&setup_for(&server), &[Duration::from_millis(10)])
             .await
             .expect("second attempt succeeds");
@@ -328,8 +557,7 @@ mod tests {
             .expect(2)
             .create_async()
             .await;
-        let client = ThreadsClient::new(std::sync::Arc::new(SessionStore::empty())).unwrap();
-        let err = client
+        let err = client_for(&server)
             .fetch_with_retries(&setup_for(&server), &[Duration::from_millis(10)])
             .await
             .unwrap_err();
@@ -343,16 +571,22 @@ mod tests {
         let bad = server
             .mock("POST", "/v1/threads")
             .with_status(400)
-            .with_body(r#"{"meta":{"status":400,"errorCode":"INVALID_TOKEN"}}"#)
+            .with_body(r#"{"meta":{"status":400,"errorCode":"INVALID_PARAMETER"}}"#)
             .expect(1)
             .create_async()
             .await;
-        let client = ThreadsClient::new(std::sync::Arc::new(SessionStore::empty())).unwrap();
-        let err = client
+        let keys = server
+            .mock("GET", "/v1/comment/keys/thread")
+            .match_query(mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = client_for(&server)
             .fetch_with_retries(&setup_for(&server), &[Duration::from_millis(10)])
             .await
             .unwrap_err();
         bad.assert_async().await;
+        keys.assert_async().await;
         assert!(
             matches!(err, ApiError::ServerError { status: 400, .. }),
             "{err:?}"

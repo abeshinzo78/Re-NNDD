@@ -1,13 +1,19 @@
 <script lang="ts">
-  import { BURN_IN_WIDTH_PRESETS, type BurnInExportController } from './exportController.svelte';
+  import {
+    BURN_IN_FPS_PRESETS,
+    BURN_IN_MODES,
+    BURN_IN_WIDTH_PRESETS,
+    type BurnInExportController,
+  } from './exportController.svelte';
 
   type Props = {
     burnIn: BurnInExportController;
     videoId: string;
     snapshotId: number | null;
+    durationSec?: number;
   };
 
-  let { burnIn, videoId, snapshotId }: Props = $props();
+  let { burnIn, videoId, snapshotId, durationSec = 0 }: Props = $props();
 </script>
 
 <div class="burnin-section">
@@ -58,12 +64,73 @@
       <label class="burnin-opt">
         <span>FPS</span>
         <select bind:value={burnIn.fps} disabled={burnIn.running}>
-          <option value={24}>24</option>
-          <option value={30}>30</option>
-          <option value={60}>60</option>
+          {#each BURN_IN_FPS_PRESETS as f (f)}
+            <option value={f}>{f}</option>
+          {/each}
         </select>
         <span class="burnin-val">fps</span>
       </label>
+      <label class="burnin-opt">
+        <span>描画モード</span>
+        <select bind:value={burnIn.mode} disabled={burnIn.running}>
+          {#each BURN_IN_MODES as m (m.value)}
+            <option value={m.value}>{m.label}</option>
+          {/each}
+        </select>
+      </label>
+      <div class="burnin-opt">
+        <span>切り抜き</span>
+        <input
+          class="burnin-time"
+          type="text"
+          inputmode="decimal"
+          placeholder="開始 --:--.--"
+          aria-label="切り抜きの開始位置"
+          bind:value={burnIn.clipStart}
+          disabled={burnIn.running}
+        />
+        <span class="burnin-sep">〜</span>
+        <input
+          class="burnin-time"
+          type="text"
+          inputmode="decimal"
+          placeholder="終了 --:--.--"
+          aria-label="切り抜きの終了位置"
+          bind:value={burnIn.clipEnd}
+          disabled={burnIn.running}
+        />
+      </div>
+      <div class="burnin-checks">
+        <label>
+          <input type="checkbox" bind:checked={burnIn.includeOwner} disabled={burnIn.running} />
+          投稿者コメントを含める
+        </label>
+        <label>
+          <input type="checkbox" bind:checked={burnIn.applyNg} disabled={burnIn.running} />
+          NG ルールを適用
+        </label>
+        <label title="コメントアートを投稿したと推定されるユーザーのコメントを別の層で配置する">
+          <input type="checkbox" bind:checked={burnIn.keepCA} disabled={burnIn.running} />
+          コメントアートの崩れを抑える
+        </label>
+      </div>
+      <details class="burnin-debug">
+        <summary>デバッグ表示</summary>
+        <div class="burnin-checks">
+          <label>
+            <input type="checkbox" bind:checked={burnIn.showCollision} disabled={burnIn.running} />
+            当たり判定を描く
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              bind:checked={burnIn.showCommentCount}
+              disabled={burnIn.running}
+            />
+            描画中のコメント数を描く
+          </label>
+        </div>
+      </details>
       <label class="burnin-opt">
         <span>出力先</span>
         <button
@@ -80,7 +147,7 @@
           type="button"
           class="burnin-go"
           disabled={burnIn.running || snapshotId == null}
-          onclick={() => burnIn.start(videoId, snapshotId)}
+          onclick={() => burnIn.start(videoId, snapshotId, durationSec)}
         >
           {burnIn.running
             ? `${burnIn.phase === 'encode' ? '仕上げ中' : '焼き込み中'}… ${Math.round(burnIn.percent * 100)}%`
@@ -189,6 +256,48 @@
     width: 44px;
     text-align: right;
     font-variant-numeric: tabular-nums;
+  }
+  .burnin-opt select {
+    flex: 1;
+    min-width: 0;
+  }
+  .burnin-time {
+    flex: 1;
+    min-width: 0;
+    background: var(--theme-surface-3);
+    color: var(--theme-text);
+    border: 1px solid var(--theme-border);
+    border-radius: 4px;
+    padding: 3px 6px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .burnin-sep {
+    color: var(--theme-text-muted);
+  }
+  .burnin-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 12px;
+    padding-left: 80px;
+  }
+  .burnin-checks label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+  }
+  .burnin-debug {
+    font-size: 12px;
+  }
+  .burnin-debug summary {
+    cursor: pointer;
+    color: var(--theme-text-muted);
+    padding-left: 80px;
+  }
+  .burnin-debug .burnin-checks {
+    margin-top: 4px;
   }
   .burnin-dir-btn {
     flex: 1;

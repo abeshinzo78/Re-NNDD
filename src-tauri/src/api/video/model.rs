@@ -186,6 +186,9 @@ pub struct NvCommentSetup {
     pub server: String,
     pub thread_key: String,
     pub params: Value,
+    /// threadKey (有効期限は約 8 分) を取り直すための動画 ID。古い呼び出し元は送らない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

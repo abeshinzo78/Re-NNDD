@@ -1,13 +1,24 @@
 import { open as shellOpen } from '@tauri-apps/plugin-shell';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { dtoToPlayerComment, loadSnapshotComments, runBurnInExport } from '$lib/api';
+import { filterComments, listNgRules } from '$lib/stores/ngRules';
+import { parseClipTime, validateBurnInRange, type CommentMode } from './core';
 
 export const BURN_IN_WIDTH_PRESETS = [
   { label: '元動画準拠', value: null },
   { label: '1920×1080', value: 1920 },
   { label: '1280×720', value: 1280 },
+  { label: '1024×576', value: 1024 },
   { label: '854×480', value: 854 },
   { label: '640×360', value: 640 },
+];
+
+export const BURN_IN_FPS_PRESETS = [24, 29.97, 30, 59.94, 60];
+
+export const BURN_IN_MODES: { value: CommentMode; label: string }[] = [
+  { value: 'default', label: '自動 (投稿日時で切り替え)' },
+  { value: 'html5', label: 'HTML5 互換' },
+  { value: 'flash', label: 'Flash 風' },
 ];
 
 export class BurnInExportController {
@@ -22,6 +33,14 @@ export class BurnInExportController {
   width = $state<number | null>(null);
   fps = $state(30);
   outputDir = $state<string | null>(null);
+  mode = $state<CommentMode>('default');
+  keepCA = $state(false);
+  showCollision = $state(false);
+  showCommentCount = $state(false);
+  clipStart = $state('');
+  clipEnd = $state('');
+  includeOwner = $state(true);
+  applyNg = $state(false);
   #abort: AbortController | null = null;
 
   async pickOutputDir() {
@@ -33,10 +52,17 @@ export class BurnInExportController {
     }
   }
 
-  async start(videoId: string, snapshotId: number | null) {
+  async start(videoId: string, snapshotId: number | null, durationSec = 0) {
     if (this.running) return;
     if (snapshotId == null) {
       this.message = '焼き込むスナップショットを選択してください';
+      return;
+    }
+    const startSec = parseClipTime(this.clipStart);
+    const endSec = parseClipTime(this.clipEnd);
+    const invalid = validateBurnInRange(this.fps, durationSec, { startSec, endSec });
+    if (invalid) {
+      this.message = invalid;
       return;
     }
     this.running = true;
@@ -48,7 +74,9 @@ export class BurnInExportController {
     this.#abort = abort;
     try {
       const dto = await loadSnapshotComments(snapshotId);
-      const snapComments = dto.map(dtoToPlayerComment);
+      let snapComments = dto.map(dtoToPlayerComment);
+      if (!this.includeOwner) snapComments = snapComments.filter((c) => !c.isOwner);
+      if (this.applyNg) snapComments = filterComments(listNgRules(), snapComments);
       if (snapComments.length === 0) {
         throw new Error('焼き込むコメントがありません');
       }
@@ -60,6 +88,12 @@ export class BurnInExportController {
         width: this.width ?? undefined,
         fps: this.fps,
         outputDir: this.outputDir ?? undefined,
+        mode: this.mode,
+        keepCA: this.keepCA,
+        showCollision: this.showCollision,
+        showCommentCount: this.showCommentCount,
+        startSec,
+        endSec,
         onProgress: (rendered, total, phase) => {
           this.phase = phase;
           if (phase === 'render') {

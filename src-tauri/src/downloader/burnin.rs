@@ -169,8 +169,89 @@ impl BurnInSessions {
     }
 }
 
-pub fn overlay_filter(width: u32, height: u32, fps: u32, opacity: f64) -> String {
+/// FPS の既定値と許容範囲。29.97 / 59.94 のような非整数も受け付ける。
+pub const DEFAULT_FPS: f64 = 30.0;
+const MIN_FPS: f64 = 1.0;
+const MAX_FPS: f64 = 120.0;
+
+pub fn sanitize_fps(fps: Option<f64>) -> f64 {
+    match fps {
+        Some(f) if f.is_finite() && f > 0.0 => f.clamp(MIN_FPS, MAX_FPS),
+        _ => DEFAULT_FPS,
+    }
+}
+
+/// ffmpeg に渡す FPS の文字列 (30.0 は "30"、29.97 は "29.97")。
+pub fn format_fps(fps: f64) -> String {
+    let rounded = (fps * 1000.0).round() / 1000.0;
+    if rounded.fract() == 0.0 {
+        format!("{}", rounded as u64)
+    } else {
+        format!("{rounded}")
+    }
+}
+
+/// 整数境界付近の丸め誤差だけ吸収して切り上げる (フロントエンドの frame-timing と同じ)。
+fn ceil_with_roundoff(value: f64, scale: f64) -> f64 {
+    let nearest = value.round();
+    let tolerance = 4.0 * f64::EPSILON * scale.abs().max(1.0);
+    if (value - nearest).abs() <= tolerance {
+        nearest
+    } else {
+        value.ceil()
+    }
+}
+
+/// [start, end) に開始時刻が入るフレームの数 (niconicomments-convert の getFrameCount)。
+pub fn frame_count(start: f64, end: f64, fps: f64) -> u64 {
+    let n = ceil_with_roundoff((end - start) * fps, start.abs().max(end.abs()) * fps);
+    if n.is_finite() && n > 0.0 {
+        n as u64
+    } else {
+        0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipRange {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl ClipRange {
+    /// 入力を切り詰める必要があるとき (start, 長さ) を返す。全編なら None。
+    pub fn trim(&self, duration: f64) -> Option<(f64, f64)> {
+        if self.start <= 0.0 && self.end >= duration {
+            None
+        } else {
+            Some((self.start, self.end - self.start))
+        }
+    }
+}
+
+/// 切り抜き範囲を検証する。省略時は先頭 / 末尾。
+pub fn clip_range(
+    start: Option<f64>,
+    end: Option<f64>,
+    duration: f64,
+) -> Result<ClipRange, String> {
+    let s = start.unwrap_or(0.0);
+    let e = end.unwrap_or(duration);
+    if !s.is_finite() || s < 0.0 || s >= duration {
+        return Err("開始位置は 0 以上、動画の長さ未満で指定してください".into());
+    }
+    if !e.is_finite() || e <= s || e > duration + 0.001 {
+        return Err("終了位置は開始位置より後、動画の長さ以下で指定してください".into());
+    }
+    Ok(ClipRange {
+        start: s,
+        end: e.min(duration),
+    })
+}
+
+pub fn overlay_filter(width: u32, height: u32, fps: f64, opacity: f64) -> String {
     let op = opacity.clamp(0.0, 1.0);
+    let fps = format_fps(fps);
     let base = format!(
         "[0:v]fps=fps={fps},pad=width=max(iw\\,ih*(16/9)):height=ow/(16/9):x=(ow-iw)/2:y=(oh-ih)/2,scale=w={width}:h={height}[video];\
          [1:v]format=yuva444p,colorspace=bt709:iall=bt601-6-525:fast=1[baseImage];\
@@ -194,8 +275,9 @@ pub async fn spawn_session(
     output: &Path,
     width: u32,
     height: u32,
-    fps: u32,
+    fps: f64,
     opacity: f64,
+    trim: Option<(f64, f64)>,
 ) -> Result<BurnInSession, ApiError> {
     let ff = tools::ffmpeg(app);
     if !ff.is_found() {
@@ -216,16 +298,27 @@ pub async fn spawn_session(
         .arg("-nostats")
         .arg("-y")
         .arg("-sws_flags")
-        .arg("spline+accurate_rnd+full_chroma_int")
-        .arg("-i")
+        .arg("spline+accurate_rnd+full_chroma_int");
+    // 切り抜きは入力側の -ss / -t で行い、映像と (別ファイルの) 音声を同じ範囲に揃える
+    let trim_args = |cmd: &mut tokio::process::Command| {
+        if let Some((start, len)) = trim {
+            cmd.arg("-ss")
+                .arg(format!("{start:.3}"))
+                .arg("-t")
+                .arg(format!("{len:.3}"));
+        }
+    };
+    trim_args(&mut cmd);
+    cmd.arg("-i")
         .arg(video)
         .arg("-f")
         .arg("image2pipe")
         .arg("-framerate")
-        .arg(fps.to_string())
+        .arg(format_fps(fps))
         .arg("-i")
         .arg("pipe:0");
     let audio_input = if let Some(a) = audio {
+        trim_args(&mut cmd);
         cmd.arg("-i").arg(a);
         Some(2u32)
     } else {
@@ -327,7 +420,7 @@ mod tests {
 
     #[test]
     fn filter_uses_convert_graph_and_16x9_pad() {
-        let f = overlay_filter(1920, 1080, 30, 1.0);
+        let f = overlay_filter(1920, 1080, 30.0, 1.0);
         assert!(f.contains("[0:v]fps=fps=30"));
         assert!(f.contains("pad=width=max(iw\\,ih*(16/9))"));
         assert!(f.contains("scale=w=1920:h=1080"));
@@ -338,9 +431,58 @@ mod tests {
 
     #[test]
     fn filter_applies_opacity_when_below_one() {
-        let f = overlay_filter(1280, 720, 30, 0.5);
+        let f = overlay_filter(1280, 720, 30.0, 0.5);
         assert!(f.contains("colorchannelmixer=aa=0.5000"));
         assert!(f.contains("[video][imageop]overlay=eof_action=pass[output]"));
+    }
+
+    #[test]
+    fn filter_keeps_fractional_fps() {
+        let f = overlay_filter(1280, 720, 29.97, 1.0);
+        assert!(f.contains("[0:v]fps=fps=29.97,"));
+    }
+
+    #[test]
+    fn fps_is_sanitized_and_formatted() {
+        assert_eq!(sanitize_fps(None), 30.0);
+        assert_eq!(sanitize_fps(Some(f64::NAN)), 30.0);
+        assert_eq!(sanitize_fps(Some(-1.0)), 30.0);
+        assert_eq!(sanitize_fps(Some(0.5)), 1.0);
+        assert_eq!(sanitize_fps(Some(240.0)), 120.0);
+        assert_eq!(sanitize_fps(Some(59.94)), 59.94);
+        assert_eq!(format_fps(30.0), "30");
+        assert_eq!(format_fps(29.97), "29.97");
+        assert_eq!(format_fps(59.94), "59.94");
+    }
+
+    #[test]
+    fn frame_count_matches_convert_frame_timing() {
+        assert_eq!(frame_count(0.0, 10.0, 30.0), 300);
+        assert_eq!(frame_count(0.0, 10.2, 30.0), 306);
+        assert_eq!(frame_count(2.0, 10.0, 30.0), 240);
+        assert_eq!(frame_count(0.0, 5.0, 29.97), 150);
+        assert_eq!(frame_count(0.1, 0.3, 30.0), 6);
+        assert_eq!(frame_count(5.0, 5.0, 30.0), 0);
+    }
+
+    #[test]
+    fn clip_range_defaults_and_validates() {
+        assert_eq!(
+            clip_range(None, None, 60.0).unwrap(),
+            ClipRange {
+                start: 0.0,
+                end: 60.0
+            }
+        );
+        assert_eq!(clip_range(None, None, 60.0).unwrap().trim(60.0), None);
+        let c = clip_range(Some(10.0), Some(20.0), 60.0).unwrap();
+        assert_eq!(c.trim(60.0), Some((10.0, 10.0)));
+        assert!(clip_range(Some(-1.0), None, 60.0).is_err());
+        assert!(clip_range(Some(60.0), None, 60.0).is_err());
+        assert!(clip_range(Some(10.0), Some(10.0), 60.0).is_err());
+        assert!(clip_range(None, Some(61.0), 60.0).is_err());
+        assert!(clip_range(Some(f64::NAN), None, 60.0).is_err());
+        assert_eq!(clip_range(None, Some(60.0005), 60.0).unwrap().end, 60.0);
     }
 
     #[test]

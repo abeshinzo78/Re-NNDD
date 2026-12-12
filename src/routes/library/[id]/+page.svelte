@@ -617,7 +617,12 @@
         onDelete={onDeleteSnapshot}
         onRefetch={() => onRefetch(lp.videoId)}
       >
-        <BurnInExportPanel {burnIn} videoId={lp.videoId} snapshotId={activeSnapshotId} />
+        <BurnInExportPanel
+          {burnIn}
+          videoId={lp.videoId}
+          snapshotId={activeSnapshotId}
+          durationSec={lp.durationSec}
+        />
       </CommentSnapshots>
     </div>
   {/if}
