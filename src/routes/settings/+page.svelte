@@ -637,13 +637,13 @@
       </dl>
       <p class="hint">
         <strong>「アプリ単体で完結」を目指す場合:</strong>
-        プロジェクト ルートで <code>bash scripts/fetch-binaries.sh</code> を 1 回実行すれば、 yt-dlp
-        / ffmpeg の単体バイナリが <code>src-tauri/binaries/</code> に展開されて バンドルされます。<code
+        プロジェクト ルートで <code>npm run fetch-binaries</code> を 1 回実行すれば、 yt-dlp /
+        ffmpeg の単体バイナリが <code>src-tauri/binaries/</code> に展開されて バンドルされます。<code
           >npm run tauri build</code
         >
         で生成される .deb / .app / .msi にはこのバイナリも入るので、ユーザは別途インストール不要になります。
         <br />開発中で system PATH のものを使いたい場合は
-        <code>bash scripts/fetch-binaries.sh --system</code> でシステムバイナリへの symlink を張れます。
+        <code>npm run fetch-binaries -- --system</code> でシステムのバイナリを使えます。
       </p>
     {:else}
       <p class="muted">取得中…</p>

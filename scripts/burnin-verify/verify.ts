@@ -39,7 +39,7 @@ function findSidecar(prefix: string): string {
   const hit = readdirSync(BIN_DIR).find((f) => f.startsWith(`${prefix}-`));
   if (!hit) {
     throw new Error(
-      `${prefix} sidecar not found in ${BIN_DIR}. Run: bash scripts/fetch-binaries.sh`,
+      `${prefix} sidecar not found in ${BIN_DIR}. Run: npm run fetch-binaries`,
     );
   }
   return `${BIN_DIR}/${hit}`;

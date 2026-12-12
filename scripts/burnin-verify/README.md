@@ -24,7 +24,7 @@ niconicomments 本体へ完全委譲していること=旧来の独自 ASS 実�
 ## 前提
 
 - `npm install` 済み (devDependencies の `@napi-rs/canvas`, `esbuild` が必要)。
-- サイドカーバイナリ取得済み: `bash scripts/fetch-binaries.sh`
+- サイドカーバイナリ取得済み: `npm run fetch-binaries`
   (`src-tauri/binaries/ffmpeg-<triple>` と `yt-dlp-<triple>`)。
 - niconico の `user_session` Cookie 値 (環境変数 `NICO_USER_SESSION`)。
   **ソースには絶対に直書きしないこと** (秘匿情報)。

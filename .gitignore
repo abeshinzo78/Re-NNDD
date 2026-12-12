@@ -8,7 +8,7 @@ Cargo.lock
 /src-tauri/gen/
 /src-tauri/WixTools/
 # サイドカーバイナリ (yt-dlp / ffmpeg) は git に入れない。
-# 開発時は scripts/fetch-binaries.sh で取得。
+# 開発時は npm run fetch-binaries で取得。
 /src-tauri/binaries/*
 !/src-tauri/binaries/.gitkeep
 

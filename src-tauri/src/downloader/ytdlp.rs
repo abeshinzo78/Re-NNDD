@@ -56,7 +56,7 @@ where
     if !yt.is_found() {
         return Err(ApiError::Downloader(
             "yt-dlp が見つかりません。\
-             `bash scripts/fetch-binaries.sh` でバンドルするか、\
+             `npm run fetch-binaries` でバンドルするか、\
              `pipx install yt-dlp` / `apt install yt-dlp` でインストールしてください。"
                 .into(),
         ));
