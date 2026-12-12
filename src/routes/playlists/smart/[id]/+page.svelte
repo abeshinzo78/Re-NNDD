@@ -8,7 +8,8 @@
     summarizeFilter,
     type SmartPlaylist,
   } from '$lib/stores/smartPlaylists';
-  import { setQueue, itemHref, type PlaybackQueueItem } from '$lib/stores/playbackQueue';
+  import { startQueue } from '$lib/playQueue';
+  import type { PlaybackQueueItem } from '$lib/stores/playbackQueue';
   import { formatDate, formatDuration, formatNumber } from '$lib/format';
   import { thumbFallback } from '$lib/thumbnail';
 
@@ -107,11 +108,8 @@
 
   function startPlayAll(startIndex = 0) {
     if (!smart) return;
-    const queueItems = toQueueItems();
-    if (queueItems.length === 0) return;
-    const idx = Math.max(0, Math.min(queueItems.length - 1, startIndex));
-    setQueue('smart', smart.id, smart.name, queueItems, idx);
-    void goto(itemHref(queueItems[idx]));
+    const href = startQueue('smart', smart.id, smart.name, toQueueItems(), startIndex);
+    if (href) void goto(href);
   }
 
   function thumbSrc(item: SearchHit): string | undefined {

@@ -12,9 +12,15 @@
     type UserSeriesSummary,
   } from '$lib/api';
   import { formatDate, formatDuration, formatNumber, videoUrl } from '$lib/format';
-  import { setQueue, itemHref, type PlaybackQueueItem } from '$lib/stores/playbackQueue';
+  import { onlineQueueItems, startQueue } from '$lib/playQueue';
   import { thumbFallback } from '$lib/thumbnail';
   import VideoActionMenu from '$lib/VideoActionMenu.svelte';
+  import { OwnerListTab } from '$lib/user/ownerListTab.svelte';
+
+  const MYLIST_ICON_PATH =
+    'M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z';
+  const SERIES_ICON_PATH =
+    'M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12zm-8-2l6-4-6-4v8z';
 
   let userId = $derived(page.params.id ?? '');
   let kind = $derived<'user' | 'channel'>(
@@ -78,60 +84,25 @@
     }
   }
 
-  let mylists = $state<UserMylistSummary[]>([]);
-  let mylistsLoading = $state(false);
-  let mylistsError = $state<string | null>(null);
-  let mylistsLoadedFor = $state<string | null>(null);
+  const mylistTab = new OwnerListTab<UserMylistSummary>(
+    () => userId,
+    fetchUserMylists,
+    (id) => fetchMylistVideos(id, 1, 100),
+  );
+  const seriesTab = new OwnerListTab<UserSeriesSummary>(
+    () => userId,
+    fetchUserSeriesList,
+    (id) => fetchSeriesVideos(id, 1, 100),
+  );
 
-  let expandedMylistId = $state<string | null>(null);
-  let mylistVideos = $state<UserVideoItem[]>([]);
-  let mylistVideosLoading = $state(false);
-
-  async function loadMylists() {
+  function loadMylists() {
     if (!userId || kind === 'channel') return;
-    const target = userId;
-    mylistsLoading = true;
-    mylistsError = null;
-    try {
-      const resp = await fetchUserMylists(target);
-      if (target !== userId) return;
-      mylists = resp.items;
-      mylistsLoadedFor = target;
-    } catch (e) {
-      if (target !== userId) return;
-      mylistsError = String(e);
-      mylistsLoadedFor = target;
-    } finally {
-      mylistsLoading = false;
-    }
+    void mylistTab.load();
   }
 
-  let seriesList = $state<UserSeriesSummary[]>([]);
-  let seriesLoading = $state(false);
-  let seriesError = $state<string | null>(null);
-  let seriesLoadedFor = $state<string | null>(null);
-
-  let expandedSeriesId = $state<string | null>(null);
-  let seriesVideos = $state<UserVideoItem[]>([]);
-  let seriesVideosLoading = $state(false);
-
-  async function loadSeries() {
+  function loadSeries() {
     if (!userId || kind === 'channel') return;
-    const target = userId;
-    seriesLoading = true;
-    seriesError = null;
-    try {
-      const resp = await fetchUserSeriesList(target);
-      if (target !== userId) return;
-      seriesList = resp.items;
-      seriesLoadedFor = target;
-    } catch (e) {
-      if (target !== userId) return;
-      seriesError = String(e);
-      seriesLoadedFor = target;
-    } finally {
-      seriesLoading = false;
-    }
+    void seriesTab.load();
   }
 
   $effect(() => {
@@ -142,13 +113,13 @@
   });
 
   $effect(() => {
-    if (activeTab === 'mylists' && mylistsLoadedFor !== userId && !mylistsLoading) {
+    if (activeTab === 'mylists' && mylistTab.loadedFor !== userId && !mylistTab.loading) {
       loadMylists();
     }
   });
 
   $effect(() => {
-    if (activeTab === 'series' && seriesLoadedFor !== userId && !seriesLoading) {
+    if (activeTab === 'series' && seriesTab.loadedFor !== userId && !seriesTab.loading) {
       loadSeries();
     }
   });
@@ -156,10 +127,8 @@
   $effect(() => {
     void [userId, kind];
     fetchedName = '';
-    expandedMylistId = null;
-    mylistVideos = [];
-    expandedSeriesId = null;
-    seriesVideos = [];
+    mylistTab.collapse();
+    seriesTab.collapse();
   });
 
   let externalHref = $derived(
@@ -184,77 +153,22 @@
     return `/video/${id}?${qs}`;
   }
 
-  async function toggleMylist(id: string) {
-    if (expandedMylistId === id) {
-      expandedMylistId = null;
-      mylistVideos = [];
-      return;
-    }
-    expandedMylistId = id;
-    mylistVideosLoading = true;
-    try {
-      const resp = await fetchMylistVideos(id, 1, 100);
-      mylistVideos = resp.items;
-    } catch {
-      mylistVideos = [];
-    } finally {
-      mylistVideosLoading = false;
-    }
-  }
-
-  async function toggleSeries(id: string) {
-    if (expandedSeriesId === id) {
-      expandedSeriesId = null;
-      seriesVideos = [];
-      return;
-    }
-    expandedSeriesId = id;
-    seriesVideosLoading = true;
-    try {
-      const resp = await fetchSeriesVideos(id, 1, 100);
-      seriesVideos = resp.items;
-    } catch {
-      seriesVideos = [];
-    } finally {
-      seriesVideosLoading = false;
-    }
-  }
-
-  function toQueueItems(list: UserVideoItem[]): PlaybackQueueItem[] {
-    return list
-      .filter((it) => !!it.contentId)
-      .map((it) => ({
-        videoId: it.contentId,
-        title: it.title,
-        thumbnailUrl: it.thumbnailUrl,
-        lengthSeconds: it.lengthSeconds,
-        source: 'online' as const,
-      }));
+  function playQueue(...args: Parameters<typeof startQueue>) {
+    const href = startQueue(...args);
+    if (href) void goto(href);
   }
 
   function startPlayAllVideos(startIndex = 0) {
-    const queueItems = toQueueItems(items);
-    if (queueItems.length === 0) return;
-    const idx = Math.max(0, Math.min(queueItems.length - 1, startIndex));
     const label = nickname || (kind === 'channel' ? `ch${userId}` : `user/${userId}`);
-    setQueue('user', userId, `${label} の投稿動画`, queueItems, idx);
-    void goto(itemHref(queueItems[idx]));
+    playQueue('user', userId, `${label} の投稿動画`, onlineQueueItems(items), startIndex);
   }
 
   function startPlayAllMylist(ml: UserMylistSummary, startIndex = 0) {
-    const queueItems = toQueueItems(mylistVideos);
-    if (queueItems.length === 0) return;
-    const idx = Math.max(0, Math.min(queueItems.length - 1, startIndex));
-    setQueue('mylist', ml.id, ml.name, queueItems, idx);
-    void goto(itemHref(queueItems[idx]));
+    playQueue('mylist', ml.id, ml.name, onlineQueueItems(mylistTab.videos), startIndex);
   }
 
   function startPlayAllSeries(sr: UserSeriesSummary, startIndex = 0) {
-    const queueItems = toQueueItems(seriesVideos);
-    if (queueItems.length === 0) return;
-    const idx = Math.max(0, Math.min(queueItems.length - 1, startIndex));
-    setQueue('series', sr.id, sr.title, queueItems, idx);
-    void goto(itemHref(queueItems[idx]));
+    playQueue('series', sr.id, sr.title, onlineQueueItems(seriesTab.videos), startIndex);
   }
 </script>
 
@@ -423,55 +337,113 @@
     {/if}
   {/if}
 
+  {#snippet listCard(
+    card: {
+      thumbnailUrl?: string | null;
+      iconPath: string;
+      label?: string;
+      title: string;
+      description?: string | null;
+      itemsCount?: number | null;
+    },
+    expanded: boolean,
+    toggle: () => void,
+  )}
+    <div
+      class="list-card"
+      role="button"
+      tabindex="0"
+      onclick={toggle}
+      onkeydown={(e) => e.key === 'Enter' && toggle()}
+    >
+      <div class="list-card-thumb">
+        {#if card.thumbnailUrl}
+          <img src={card.thumbnailUrl} alt="" loading="lazy" use:thumbFallback />
+        {:else}
+          <div class="list-card-thumb placeholder">
+            <svg viewBox="0 0 24 24" width="24" height="24"
+              ><path d={card.iconPath} fill="currentColor" /></svg
+            >
+          </div>
+        {/if}
+      </div>
+      <div class="list-card-body">
+        {#if card.label}<div class="list-card-label">{card.label}</div>{/if}
+        <div class="list-card-title">{card.title}</div>
+        {#if card.description}
+          <div class="list-card-desc">{card.description}</div>
+        {/if}
+        <div class="list-card-meta">
+          {#if card.itemsCount != null}{card.itemsCount} 本の動画{/if}
+        </div>
+      </div>
+      <span class="list-card-arrow" aria-hidden="true">{expanded ? '▾' : '›'}</span>
+    </div>
+  {/snippet}
+
+  {#snippet compactVideoList(videos: UserVideoItem[], playFrom: (index: number) => void)}
+    <ul class="results">
+      {#each videos as item, i (item.contentId)}
+        <li class="hit compact">
+          {#if item.thumbnailUrl}
+            <button
+              type="button"
+              class="thumb-btn"
+              onclick={() => playFrom(i)}
+              title="ここから連続再生"
+            >
+              <img
+                class="thumb"
+                src={item.thumbnailUrl}
+                alt=""
+                loading="lazy"
+                use:thumbFallback={{ videoId: item.contentId }}
+              />
+            </button>
+          {:else}
+            <div class="thumb placeholder"></div>
+          {/if}
+          <div class="info">
+            <div class="title">
+              <a href={videoHref(item.contentId)}>{item.title || '(無題)'}</a>
+            </div>
+            <div class="row-meta muted">
+              {#if item.lengthSeconds != null}<span>{formatDuration(item.lengthSeconds)}</span>{/if}
+              {#if item.startTime}<span class="dot">·</span><span>{formatDate(item.startTime)}</span
+                >{/if}
+            </div>
+          </div>
+        </li>
+      {/each}
+    </ul>
+  {/snippet}
+
   {#if activeTab === 'mylists'}
-    {#if mylistsLoading}
+    {#if mylistTab.loading}
       <div class="muted">読み込み中…</div>
-    {:else if mylistsError}
-      <div class="error">エラー: {mylistsError}</div>
-    {:else if mylists.length === 0}
+    {:else if mylistTab.error}
+      <div class="error">エラー: {mylistTab.error}</div>
+    {:else if mylistTab.items.length === 0}
       <div class="muted">公開マイリストはありません。</div>
     {:else}
       <div class="card-list">
-        {#each mylists as ml (ml.id)}
-          <div
-            class="list-card"
-            role="button"
-            tabindex="0"
-            onclick={() => toggleMylist(ml.id)}
-            onkeydown={(e) => e.key === 'Enter' && toggleMylist(ml.id)}
-          >
-            <div class="list-card-thumb">
-              {#if ml.thumbnailUrl}
-                <img src={ml.thumbnailUrl} alt="" loading="lazy" use:thumbFallback />
-              {:else}
-                <div class="list-card-thumb placeholder">
-                  <svg viewBox="0 0 24 24" width="24" height="24"
-                    ><path
-                      d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"
-                      fill="currentColor"
-                    /></svg
-                  >
-                </div>
-              {/if}
-            </div>
-            <div class="list-card-body">
-              <div class="list-card-title">{ml.name}</div>
-              {#if ml.description}
-                <div class="list-card-desc">{ml.description}</div>
-              {/if}
-              <div class="list-card-meta">
-                {#if ml.itemsCount != null}{ml.itemsCount} 本の動画{/if}
-              </div>
-            </div>
-            <span class="list-card-arrow" aria-hidden="true"
-              >{expandedMylistId === ml.id ? '▾' : '›'}</span
-            >
-          </div>
-          {#if expandedMylistId === ml.id}
+        {#each mylistTab.items as ml (ml.id)}
+          {@render listCard(
+            {
+              thumbnailUrl: ml.thumbnailUrl,
+              iconPath: MYLIST_ICON_PATH,
+              title: ml.name,
+              description: ml.description,
+              itemsCount: ml.itemsCount,
+            },
+            mylistTab.expandedId === ml.id,
+            () => mylistTab.toggle(ml.id),
+          )}
+          {#if mylistTab.expandedId === ml.id}
             <div class="expanded-list">
-              {#if mylistVideosLoading}
+              {#if mylistTab.videosLoading}
                 <div class="muted">読み込み中…</div>
-              {:else if mylistVideos.length === 0}
+              {:else if mylistTab.videos.length === 0}
                 <div class="muted">動画が見つかりませんでした。</div>
               {:else}
                 <div class="expanded-actions">
@@ -484,43 +456,7 @@
                     ▶ 連続再生
                   </button>
                 </div>
-                <ul class="results">
-                  {#each mylistVideos as item, i (item.contentId)}
-                    <li class="hit compact">
-                      {#if item.thumbnailUrl}
-                        <button
-                          type="button"
-                          class="thumb-btn"
-                          onclick={() => startPlayAllMylist(ml, i)}
-                          title="ここから連続再生"
-                        >
-                          <img
-                            class="thumb"
-                            src={item.thumbnailUrl}
-                            alt=""
-                            loading="lazy"
-                            use:thumbFallback={{ videoId: item.contentId }}
-                          />
-                        </button>
-                      {:else}
-                        <div class="thumb placeholder"></div>
-                      {/if}
-                      <div class="info">
-                        <div class="title">
-                          <a href={videoHref(item.contentId)}>{item.title || '(無題)'}</a>
-                        </div>
-                        <div class="row-meta muted">
-                          {#if item.lengthSeconds != null}<span
-                              >{formatDuration(item.lengthSeconds)}</span
-                            >{/if}
-                          {#if item.startTime}<span class="dot">·</span><span
-                              >{formatDate(item.startTime)}</span
-                            >{/if}
-                        </div>
-                      </div>
-                    </li>
-                  {/each}
-                </ul>
+                {@render compactVideoList(mylistTab.videos, (i) => startPlayAllMylist(ml, i))}
               {/if}
             </div>
           {/if}
@@ -530,55 +466,32 @@
   {/if}
 
   {#if activeTab === 'series'}
-    {#if seriesLoading}
+    {#if seriesTab.loading}
       <div class="muted">読み込み中…</div>
-    {:else if seriesError}
-      <div class="error">エラー: {seriesError}</div>
-    {:else if seriesList.length === 0}
+    {:else if seriesTab.error}
+      <div class="error">エラー: {seriesTab.error}</div>
+    {:else if seriesTab.items.length === 0}
       <div class="muted">シリーズはありません。</div>
     {:else}
       <div class="card-list">
-        {#each seriesList as sr (sr.id)}
-          <div
-            class="list-card"
-            role="button"
-            tabindex="0"
-            onclick={() => toggleSeries(sr.id)}
-            onkeydown={(e) => e.key === 'Enter' && toggleSeries(sr.id)}
-          >
-            <div class="list-card-thumb">
-              {#if sr.thumbnailUrl}
-                <img src={sr.thumbnailUrl} alt="" loading="lazy" use:thumbFallback />
-              {:else}
-                <div class="list-card-thumb placeholder">
-                  <svg viewBox="0 0 24 24" width="24" height="24"
-                    ><path
-                      d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12zm-8-2l6-4-6-4v8z"
-                      fill="currentColor"
-                    /></svg
-                  >
-                </div>
-              {/if}
-            </div>
-            <div class="list-card-body">
-              <div class="list-card-label">シリーズ</div>
-              <div class="list-card-title">{sr.title}</div>
-              {#if sr.description}
-                <div class="list-card-desc">{sr.description}</div>
-              {/if}
-              <div class="list-card-meta">
-                {#if sr.itemsCount != null}{sr.itemsCount} 本の動画{/if}
-              </div>
-            </div>
-            <span class="list-card-arrow" aria-hidden="true"
-              >{expandedSeriesId === sr.id ? '▾' : '›'}</span
-            >
-          </div>
-          {#if expandedSeriesId === sr.id}
+        {#each seriesTab.items as sr (sr.id)}
+          {@render listCard(
+            {
+              thumbnailUrl: sr.thumbnailUrl,
+              iconPath: SERIES_ICON_PATH,
+              label: 'シリーズ',
+              title: sr.title,
+              description: sr.description,
+              itemsCount: sr.itemsCount,
+            },
+            seriesTab.expandedId === sr.id,
+            () => seriesTab.toggle(sr.id),
+          )}
+          {#if seriesTab.expandedId === sr.id}
             <div class="expanded-list">
-              {#if seriesVideosLoading}
+              {#if seriesTab.videosLoading}
                 <div class="muted">読み込み中…</div>
-              {:else if seriesVideos.length === 0}
+              {:else if seriesTab.videos.length === 0}
                 <div class="muted">動画が見つかりませんでした。</div>
               {:else}
                 <div class="expanded-actions">
@@ -592,43 +505,7 @@
                     ▶ 連続再生
                   </button>
                 </div>
-                <ul class="results">
-                  {#each seriesVideos as item, i (item.contentId)}
-                    <li class="hit compact">
-                      {#if item.thumbnailUrl}
-                        <button
-                          type="button"
-                          class="thumb-btn"
-                          onclick={() => startPlayAllSeries(sr, i)}
-                          title="ここから連続再生"
-                        >
-                          <img
-                            class="thumb"
-                            src={item.thumbnailUrl}
-                            alt=""
-                            loading="lazy"
-                            use:thumbFallback={{ videoId: item.contentId }}
-                          />
-                        </button>
-                      {:else}
-                        <div class="thumb placeholder"></div>
-                      {/if}
-                      <div class="info">
-                        <div class="title">
-                          <a href={videoHref(item.contentId)}>{item.title || '(無題)'}</a>
-                        </div>
-                        <div class="row-meta muted">
-                          {#if item.lengthSeconds != null}<span
-                              >{formatDuration(item.lengthSeconds)}</span
-                            >{/if}
-                          {#if item.startTime}<span class="dot">·</span><span
-                              >{formatDate(item.startTime)}</span
-                            >{/if}
-                        </div>
-                      </div>
-                    </li>
-                  {/each}
-                </ul>
+                {@render compactVideoList(seriesTab.videos, (i) => startPlayAllSeries(sr, i))}
               {/if}
             </div>
           {/if}

@@ -2,17 +2,18 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::commands::app_data_dir;
 use crate::error::{AppError, Result};
 use crate::library::db::LibraryHandle;
-use crate::library::now_unix_secs;
 use crate::plugins::installer;
 use crate::plugins::manifest::PluginManifest;
 use crate::plugins::registry;
 use crate::plugins::runtime::PluginRuntime;
 use crate::plugins::DispatchError;
+use crate::util::time::now_unix_secs;
 
 static COMMAND_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
 
@@ -34,11 +35,7 @@ pub struct PluginInfo {
 }
 
 fn plugins_root(app: &AppHandle) -> Result<std::path::PathBuf> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Other(format!("app_data_dir: {e}")))?
-        .join("plugins");
+    let dir = app_data_dir(app)?.join("plugins");
     if !dir.exists() {
         std::fs::create_dir_all(&dir)
             .map_err(|e| AppError::Other(format!("create plugins root: {e}")))?;
@@ -100,16 +97,6 @@ pub async fn plugin_list_installed(
         }
     }
     Ok(out)
-}
-
-#[tauri::command]
-pub async fn plugin_get_manifest(
-    id: String,
-    library: State<'_, Arc<LibraryHandle>>,
-) -> Result<Option<PluginManifest>> {
-    let conn = library.lock().await;
-    let row = registry::get(&conn, &id).map_err(AppError::from)?;
-    Ok(row.and_then(|r| PluginManifest::parse_and_validate(&r.manifest_json, None).ok()))
 }
 
 #[tauri::command]

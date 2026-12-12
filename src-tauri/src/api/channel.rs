@@ -1,8 +1,5 @@
-use std::sync::OnceLock;
-
-use regex::Regex;
-
-use crate::api::video::html_unescape;
+use crate::util::html::html_unescape;
+use crate::util::static_regex;
 
 #[derive(Debug, Clone, Default)]
 pub struct ChannelVideosPage {
@@ -59,19 +56,6 @@ pub fn channel_videos_url(
         base.trim_end_matches('/'),
         page.max(1)
     )
-}
-
-macro_rules! static_regex {
-    ($name:ident, $pattern:expr) => {
-        fn $name() -> &'static Regex {
-            #[allow(clippy::expect_used)]
-            fn build() -> Regex {
-                Regex::new($pattern).expect("static regex compiles")
-            }
-            static RE: OnceLock<Regex> = OnceLock::new();
-            RE.get_or_init(build)
-        }
-    };
 }
 
 static_regex!(

@@ -82,6 +82,15 @@ jobs:
           shared-key: tauri-dryrun-${{ matrix.platform.target }}
           cache-on-failure: true
 
+      # サイドカーは scripts/fetch-binaries/sidecars.json で版と SHA-256 を固定しているので、
+      # その内容をキーにキャッシュする。復元したファイルも取得スクリプトが SHA-256 を照合し、
+      # 合わなければ取り直す。
+      - name: Cache sidecar binaries
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/binaries
+          key: sidecars-${{ matrix.platform.target }}-${{ hashFiles('scripts/fetch-binaries/sidecars.json') }}
+
       # release.yml と同じ理由で並列化する。apt (Linux, 1〜2 分) / npm ci /
       # サイドカー DL (100MB 級) は書き込み先が /usr, node_modules/,
       # src-tauri/binaries/ と分かれていて互いに独立。`parallel:` 末尾の
@@ -107,14 +116,7 @@ jobs:
             run: npm ci --no-audit --no-fund
 
           - name: Fetch sidecar binaries (yt-dlp / ffmpeg)
-            if: runner.os != 'Windows'
-            shell: bash
-            run: bash scripts/fetch-binaries.sh
-
-          - name: Fetch sidecar binaries (Windows / Git Bash)
-            if: runner.os == 'Windows'
-            shell: bash
-            run: bash scripts/fetch-binaries.sh
+            run: node scripts/fetch-binaries/main.mjs
 
       # tauri-action を使わず CLI 直叩き = GitHub Release への upload を伴わない。
       # release.yml と同じく `--target` を渡してビルドする。

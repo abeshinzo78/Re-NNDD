@@ -171,11 +171,13 @@ npm install
 
 ```bash
 # 推奨: 配布向けのスタンドアロンバイナリを取得
-bash scripts/fetch-binaries.sh
+npm run fetch-binaries
 
 # 開発機の PATH 上のコマンドを使う場合
-bash scripts/fetch-binaries.sh --system
+npm run fetch-binaries -- --system
 ```
+
+取得する版と SHA-256 は `scripts/fetch-binaries/sidecars.json` で固定しています。版を上げるときは URL を書き換えてから `npm run fetch-binaries -- --update-hashes` でハッシュを書き直します。
 
 ## 開発実行
 

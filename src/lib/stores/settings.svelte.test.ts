@@ -1,10 +1,27 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { SETTING_DEFS } from './settings.svelte';
+import { SETTING_DEFS, type SettingDef } from './settings.svelte';
 
 describe('SETTING_DEFS (regression guard for plugin system)', () => {
   it('has exactly the expected number of built-in settings', () => {
-    expect(SETTING_DEFS.length).toBe(26);
+    expect(SETTING_DEFS.length).toBe(30);
+  });
+
+  it('keeps the previous comment look by default (HTML5 mode, scale 1, no keepCA)', () => {
+    const get = (key: string) =>
+      SETTING_DEFS.find((d) => d.key === key) as SettingDef<unknown> | undefined;
+    expect(get('comment.mode')?.default).toBe('html5');
+    expect(get('comment.mode')?.options?.map((o) => o.value)).toEqual([
+      'html5',
+      'default',
+      'flash',
+    ]);
+    expect(get('comment.keep_ca')?.default).toBe(false);
+    expect(get('comment.scale')?.default).toBe(1.0);
+    expect(get('comment.renderer')?.default).toBe('auto');
+    for (const key of ['comment.mode', 'comment.keep_ca', 'comment.scale', 'comment.renderer']) {
+      expect(get(key)?.section, key).toBe('comment');
+    }
   });
 
   it('shows storyboard previews by default', () => {

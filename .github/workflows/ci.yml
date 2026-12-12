@@ -157,7 +157,7 @@ jobs:
       # tauri.conf.json の `externalBin` は build script が物理ファイルの存在を
       # 要求する (clippy / test / build いずれも build script を走らせる)。
       # CI では実バイナリは要らないので空ファイルを置いて pass させる。
-      # bundle 本番は release.yml 側で fetch-binaries.sh を走らせる。
+      # bundle 本番は release.yml 側で scripts/fetch-binaries/main.mjs が実物を取得する。
       - name: Stub external binaries (yt-dlp / ffmpeg) for build scripts
         run: |
           set -eu

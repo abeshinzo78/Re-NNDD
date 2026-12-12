@@ -2,6 +2,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::error::LibraryError;
+use crate::library::snapshots;
+use crate::util::time::now_unix_secs;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -50,40 +52,20 @@ pub struct IngestPayload<'a> {
     pub comments: &'a [CommentRecord],
 }
 
-fn now_unix() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 pub fn ingest_downloaded(
     conn: &mut Connection,
     payload: &IngestPayload<'_>,
 ) -> Result<i64, LibraryError> {
     let tx = conn.transaction()?;
-    let now = now_unix();
+    let now = now_unix_secs();
 
     upsert_video_with_tx(&tx, payload.video, now)?;
     replace_tags_with_tx(&tx, &payload.video.id, "official", payload.tags)?;
-    let snapshot_id = create_snapshot_with_tx(&tx, &payload.video.id, payload.comments, now)?;
+    let snapshot_id =
+        snapshots::insert_snapshot(&tx, &payload.video.id, payload.comments, None, now)?;
 
     tx.commit()?;
     Ok(snapshot_id)
-}
-
-pub fn set_video_path(
-    conn: &Connection,
-    video_id: &str,
-    relative_path: Option<&str>,
-) -> Result<usize, LibraryError> {
-    let now = now_unix();
-    Ok(conn.execute(
-        "UPDATE videos SET video_path = ?1, downloaded_at = COALESCE(downloaded_at, ?2) \
-         WHERE id = ?3",
-        params![relative_path, now, video_id],
-    )?)
 }
 
 pub fn get_video(conn: &Connection, video_id: &str) -> Result<Option<VideoRecord>, LibraryError> {
@@ -118,6 +100,93 @@ pub fn get_video(conn: &Connection, video_id: &str) -> Result<Option<VideoRecord
         )
         .optional()?;
     Ok(row)
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalPlaybackRow {
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub duration_sec: i64,
+    pub uploader_id: Option<String>,
+    pub uploader_name: Option<String>,
+    pub uploader_type: Option<String>,
+    pub view_count: Option<i64>,
+    pub comment_count: Option<i64>,
+    pub mylist_count: Option<i64>,
+    pub posted_at: Option<i64>,
+    pub thumbnail_url: Option<String>,
+    pub video_path: Option<String>,
+    pub is_short: bool,
+}
+
+pub fn get_local_playback_row(
+    conn: &Connection,
+    video_id: &str,
+) -> rusqlite::Result<Option<LocalPlaybackRow>> {
+    conn.query_row(
+        "SELECT id, title, description, duration_sec, uploader_id, uploader_name, uploader_type, \
+                view_count, comment_count, mylist_count, posted_at, thumbnail_url, video_path, is_short \
+         FROM videos WHERE id = ?1",
+        params![video_id],
+        |row| {
+            Ok(LocalPlaybackRow {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                description: row.get(2)?,
+                duration_sec: row.get(3)?,
+                uploader_id: row.get(4)?,
+                uploader_name: row.get(5)?,
+                uploader_type: row.get(6)?,
+                view_count: row.get(7)?,
+                comment_count: row.get(8)?,
+                mylist_count: row.get(9)?,
+                posted_at: row.get(10)?,
+                thumbnail_url: row.get(11)?,
+                video_path: row.get(12)?,
+                is_short: row.get::<_, i64>(13)? != 0,
+            })
+        },
+    )
+    .optional()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMedia {
+    pub video_path: Option<String>,
+    pub resolution: Option<String>,
+    pub duration_sec: i64,
+}
+
+pub fn get_stored_media(
+    conn: &Connection,
+    video_id: &str,
+) -> rusqlite::Result<Option<StoredMedia>> {
+    conn.query_row(
+        "SELECT video_path, resolution, duration_sec FROM videos WHERE id = ?1",
+        params![video_id],
+        |row| {
+            Ok(StoredMedia {
+                video_path: row.get(0)?,
+                resolution: row.get(1)?,
+                duration_sec: row.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn is_downloaded(conn: &Connection, video_id: &str) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) > 0 FROM videos WHERE id = ?1 AND video_path IS NOT NULL",
+        params![video_id],
+        |row| row.get(0),
+    )
+    .unwrap_or(false)
+}
+
+pub fn delete_video(conn: &Connection, video_id: &str) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM videos WHERE id = ?1", params![video_id])
 }
 
 fn upsert_video_with_tx(
@@ -194,46 +263,6 @@ fn replace_tags_with_tx(
         )?;
     }
     Ok(())
-}
-
-fn create_snapshot_with_tx(
-    tx: &rusqlite::Transaction<'_>,
-    video_id: &str,
-    comments: &[CommentRecord],
-    now: i64,
-) -> Result<i64, LibraryError> {
-    let existing: i64 = tx
-        .query_row(
-            "SELECT COUNT(*) FROM comment_snapshots WHERE video_id = ?1",
-            params![video_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    let is_initial: i64 = if existing == 0 { 1 } else { 0 };
-    tx.execute(
-        "INSERT INTO comment_snapshots (video_id, taken_at, is_initial, comment_count) \
-         VALUES (?1, ?2, ?3, ?4)",
-        params![video_id, now, is_initial, comments.len() as i64],
-    )?;
-    let snapshot_id = tx.last_insert_rowid();
-    for c in comments {
-        tx.execute(
-            "INSERT INTO comments \
-                (snapshot_id, no, vpos_ms, content, mail, user_hash, is_owner, posted_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                snapshot_id,
-                c.no,
-                c.vpos_ms,
-                c.content,
-                c.mail,
-                c.user_hash,
-                c.is_owner as i64,
-                c.posted_at,
-            ],
-        )?;
-    }
-    Ok(snapshot_id)
 }
 
 #[cfg(test)]
@@ -490,26 +519,6 @@ mod tests {
         let stored = get_video(&conn, "sm9").unwrap().unwrap();
         assert_eq!(stored.title, "新タイトル");
         assert_eq!(stored.view_count, Some(99999));
-    }
-
-    #[test]
-    fn set_video_path_updates_existing_row() {
-        let mut conn = setup();
-        let mut v = sample_video();
-        v.video_path = None;
-        ingest_downloaded(
-            &mut conn,
-            &IngestPayload {
-                video: &v,
-                tags: &[],
-                comments: &[],
-            },
-        )
-        .unwrap();
-
-        set_video_path(&conn, "sm9", Some("videos/sm9/video.mp4")).unwrap();
-        let stored = get_video(&conn, "sm9").unwrap().unwrap();
-        assert_eq!(stored.video_path.as_deref(), Some("videos/sm9/video.mp4"));
     }
 
     #[test]

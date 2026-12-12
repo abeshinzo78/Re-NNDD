@@ -22,12 +22,8 @@ impl SuggestClient {
     }
 
     pub fn with_base(base: &str) -> Result<Self, ApiError> {
-        let http = reqwest::Client::builder()
-            .user_agent(nvapi::BROWSER_UA)
-            .gzip(true)
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(10))
-            .build()?;
+        let http =
+            nvapi::build_http_with_timeouts(Duration::from_secs(5), Duration::from_secs(10))?;
         Ok(Self {
             http,
             base: Url::parse(base)?,
@@ -53,7 +49,7 @@ impl SuggestClient {
             .http
             .get(url)
             .header(header::ACCEPT, "application/json")
-            .header(header::REFERER, format!("{}/", nvapi::NICOVIDEO_ORIGIN))
+            .header(header::REFERER, nvapi::NICOVIDEO_REFERER)
             .send()
             .await?;
         let status = response.status();

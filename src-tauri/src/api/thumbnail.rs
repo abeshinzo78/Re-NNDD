@@ -5,17 +5,20 @@ use reqwest::header;
 use serde_json::Value;
 
 use crate::api::auth::SessionStore;
+use crate::api::nvapi::{
+    self, FRONTEND_ID, FRONTEND_VERSION, NICOVIDEO_ORIGIN, NICOVIDEO_REFERER, NVAPI_BASE,
+};
 use crate::api::thumbinfo::{
     parse_thumbinfo_outcome, ThumbinfoOutcome, ACCEPT as THUMBINFO_ACCEPT,
 };
-use crate::api::video::{random_action_track_id, BROWSER_UA, FRONTEND_ID, FRONTEND_VERSION};
+use crate::api::video::{random_action_track_id, server_response_value};
 use crate::error::ApiError;
+use crate::util::json::non_empty_str;
 
 const THUMBINFO_BASE: &str = "https://ext.nicovideo.jp";
-const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
 const WATCH_BASE: &str = "https://www.nicovideo.jp";
 const CDN_BASE: &str = "https://nicovideo.cdn.nimg.jp";
-const NICOVIDEO_ORIGIN: &str = "https://www.nicovideo.jp";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThumbResolution {
@@ -50,12 +53,7 @@ impl ThumbnailResolver {
         cdn_base: &str,
         session: Arc<SessionStore>,
     ) -> Result<Self, ApiError> {
-        let http = reqwest::Client::builder()
-            .user_agent(BROWSER_UA)
-            .gzip(true)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        let http = nvapi::build_http_with_timeouts(nvapi::CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
         Ok(Self {
             http,
             thumbinfo_base: thumbinfo_base.trim_end_matches('/').to_string(),
@@ -69,6 +67,13 @@ impl ThumbnailResolver {
     pub async fn resolve(&self, video_id: &str) -> ThumbResolution {
         let mut tried: Vec<String> = Vec::new();
         let mut alt_host: Vec<String> = Vec::new();
+
+        if let Some(thumbs) = self.watch_page_thumbs(video_id).await {
+            if let Some(url) = self.first_verified(&thumbs.primary, &mut tried).await {
+                return ThumbResolution::Found(url);
+            }
+            alt_host.extend(thumbs.alt_host);
+        }
 
         match self.thumbinfo_candidate(video_id).await {
             ThumbinfoOutcome::Found(url) => {
@@ -112,11 +117,11 @@ impl ThumbnailResolver {
 
     async fn thumbinfo_candidate(&self, video_id: &str) -> ThumbinfoOutcome {
         let url = format!("{}/api/getthumbinfo/{video_id}", self.thumbinfo_base);
-        let mut req = self.http.get(&url).header(header::ACCEPT, THUMBINFO_ACCEPT);
-        if let Some(cookie) = self.session.cookie_header() {
-            req = req.header(header::COOKIE, cookie);
-        }
-        let resp = match req.send().await {
+        let req = self.http.get(&url).header(header::ACCEPT, THUMBINFO_ACCEPT);
+        let resp = match nvapi::with_cookie(req, self.session.cookie_header())
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(_) => return ThumbinfoOutcome::Unknown,
         };
@@ -129,23 +134,36 @@ impl ThumbnailResolver {
         }
     }
 
+    async fn watch_page_thumbs(&self, video_id: &str) -> Option<WatchThumbs> {
+        let url = format!("{}/watch/{video_id}", self.watch_base);
+        let req = self
+            .http
+            .get(&url)
+            .header(header::ACCEPT, "text/html,application/xhtml+xml");
+        let resp = nvapi::with_cookie(req, self.session.cookie_header())
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let root = server_response_value(&resp.text().await.ok()?)?;
+        let thumb = root.pointer("/data/response/$watchV4/data/video/thumbnail")?;
+        Some(WatchThumbs {
+            primary: pick(thumb, &["normal", "large", "middle", "short"]),
+            alt_host: pick(thumb, &["player", "ogp"]),
+        })
+    }
+
     async fn watch_v4_thumbs(&self, video_id: &str) -> Option<WatchThumbs> {
         let url = format!("{}/v4/watch/{video_id}", self.nvapi_base);
         let body = serde_json::json!({ "actionTrackId": random_action_track_id() });
-        let mut req = self
-            .http
-            .post(&url)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json")
-            .header(header::REFERER, format!("{NICOVIDEO_ORIGIN}/"))
-            .header("X-Frontend-Id", FRONTEND_ID)
-            .header("X-Frontend-Version", FRONTEND_VERSION)
-            .header("X-Request-With", NICOVIDEO_ORIGIN)
-            .header("X-Niconico-Language", "ja-jp");
-        if let Some(cookie) = self.session.session_cookie() {
-            req = req.header(header::COOKIE, cookie);
-        }
-        let resp = req.json(&body).send().await.ok()?;
+        let req = nvapi::with_watch_api_headers(self.http.post(&url));
+        let resp = nvapi::with_cookie(req, self.session.session_cookie())
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -167,7 +185,7 @@ impl ThumbnailResolver {
             .http
             .get(&url)
             .header(header::ACCEPT, "application/json, */*;q=0.8")
-            .header(header::REFERER, format!("{NICOVIDEO_ORIGIN}/"))
+            .header(header::REFERER, NICOVIDEO_REFERER)
             .header("X-Frontend-Id", FRONTEND_ID)
             .header("X-Frontend-Version", FRONTEND_VERSION)
             .header("X-Request-With", NICOVIDEO_ORIGIN)
@@ -233,14 +251,7 @@ impl ThumbnailResolver {
 
 fn pick(thumb: &Value, keys: &[&str]) -> Vec<String> {
     keys.iter()
-        .filter_map(|k| {
-            thumb
-                .get(*k)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        })
+        .filter_map(|k| non_empty_str(thumb.get(*k)))
         .collect()
 }
 
@@ -285,6 +296,60 @@ mod tests {
             _ => mock.with_status(status),
         };
         mock.create_async().await
+    }
+
+    fn watch_page_with_thumbnail(url: &str) -> String {
+        let json = serde_json::json!({
+            "data": { "response": { "$watchV4": { "data": {
+                "video": { "thumbnail": { "normal": url, "ogp": format!("{url}?ogp") } }
+            } } } }
+        });
+        format!(
+            r#"<html><head><meta name="server-response" content="{}"></head></html>"#,
+            json.to_string()
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+        )
+    }
+
+    #[tokio::test]
+    async fn watch_page_thumbnail_is_tried_before_thumbinfo() {
+        let mut server = mockito::Server::new_async().await;
+        let img = format!("{}/img/page.jpg", server.url());
+        let page = server
+            .mock("GET", "/watch/sm9")
+            .with_status(200)
+            .with_body(watch_page_with_thumbnail(&img))
+            .create_async()
+            .await;
+        let thumbinfo = server
+            .mock("GET", "/api/getthumbinfo/sm9")
+            .expect(0)
+            .create_async()
+            .await;
+        let _i = image_mock(&mut server, "/img/page.jpg", 206).await;
+        let r = resolver(&server, guest_session());
+        assert_eq!(r.resolve("sm9").await, ThumbResolution::Found(img));
+        page.assert_async().await;
+        thumbinfo.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn unavailable_watch_page_falls_through_to_thumbinfo() {
+        let mut server = mockito::Server::new_async().await;
+        let _page = server
+            .mock("GET", "/watch/sm10000")
+            .with_status(403)
+            .create_async()
+            .await;
+        let _m = server
+            .mock("GET", "/api/getthumbinfo/sm10000")
+            .with_status(200)
+            .with_body("<nicovideo_thumb_response status=\"fail\"><error><code>DELETED</code></error></nicovideo_thumb_response>")
+            .create_async()
+            .await;
+        let r = resolver(&server, guest_session());
+        assert_eq!(r.resolve("sm10000").await, ThumbResolution::NotFound);
     }
 
     fn thumbinfo_ok(url: &str) -> String {

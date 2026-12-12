@@ -61,7 +61,7 @@ jobs:
     runs-on: ${{ matrix.platform.os }}
     timeout-minutes: 90
     env:
-      # fetch-binaries.sh から rustc に依存させない (macos-14 runner で host
+      # サイドカーの取得スクリプトから rustc に依存させない (macos-14 runner で host
       # triple 取得に失敗した実績があるので matrix から直接渡す)。
       TARGET_TRIPLE: ${{ matrix.platform.target }}
     steps:
@@ -85,11 +85,21 @@ jobs:
           shared-key: tauri-release-${{ matrix.platform.target }}
           cache-on-failure: true
 
+      # サイドカーは scripts/fetch-binaries/sidecars.json で版と SHA-256 を固定しているので、
+      # その内容をキーにキャッシュする。復元したファイルも取得スクリプトが SHA-256 を照合し、
+      # 合わなければ取り直す。
+      - name: Cache sidecar binaries
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/binaries
+          key: sidecars-${{ matrix.platform.target }}-${{ hashFiles('scripts/fetch-binaries/sidecars.json') }}
+
       # Linux の apt (1〜2 分) / npm ci / サイドカー DL (yt-dlp + ffmpeg で
       # 100MB 級) は互いに独立しているので並列で回す。書き込み先がそれぞれ
       # /usr, node_modules/, src-tauri/binaries/ と分かれており競合しない。
-      # fetch-binaries.sh も job env の TARGET_TRIPLE を使うので rustc に
-      # 依存せず、npm ci の完了も待たない。
+      # 取得スクリプト (scripts/fetch-binaries/main.mjs) は Node の標準モジュール
+      # だけで動き、job env の TARGET_TRIPLE を使うので、rustc にも npm ci の
+      # 完了にも依存しない。
       # 下の `tauri build` は 3 つ全部を要求するが、`parallel:` グループ末尾の
       # 暗黙 wait で揃ってから走るので順序は保たれる。
       - parallel:
@@ -113,14 +123,7 @@ jobs:
             run: npm ci --no-audit --no-fund
 
           - name: Fetch sidecar binaries (yt-dlp / ffmpeg)
-            if: runner.os != 'Windows'
-            shell: bash
-            run: bash scripts/fetch-binaries.sh
-
-          - name: Fetch sidecar binaries (Windows / Git Bash)
-            if: runner.os == 'Windows'
-            shell: bash
-            run: bash scripts/fetch-binaries.sh
+            run: node scripts/fetch-binaries/main.mjs
 
       # tag push → inputs.tag は空 (= ref_name のタグ)
       # workflow_dispatch → inputs.tag は required で必ず値が入る

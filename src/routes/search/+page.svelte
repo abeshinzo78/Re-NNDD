@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { page } from '$app/state';
   import { fetchSearchSuggestions, searchVideosOnline } from '$lib/api';
-  import type { SearchEngine, SearchField, SearchResponse, SearchTarget } from '$lib/api';
+  import type { SearchEngine, SearchResponse, SearchTarget } from '$lib/api';
+  import { buildSearchQuery, rerankByPopularity } from '$lib/search/request';
   import { getBool } from '$lib/stores/settings.svelte';
   import { formatNumber } from '$lib/format';
   import SearchHitCard from '$lib/SearchHitCard.svelte';
@@ -19,6 +20,8 @@
     subscribeNgRules,
     type NgRule,
   } from '$lib/stores/ngRules';
+  import { withVideoInfo } from '$lib/videoInfo';
+  import { VideoInfoLoader } from '$lib/videoInfoLoader.svelte';
 
   let query = $state('');
   let targets = $state(new SvelteSet(['title']) as SvelteSet<SearchTarget>);
@@ -35,9 +38,27 @@
   let ngRules = $state<NgRule[]>([]);
   let ngUnsub: (() => void) | null = null;
 
-  let displayed = $derived(
-    response ? { ...response, data: filterSearchHits(ngRules, response.data) } : null,
+  const infoLoader = new VideoInfoLoader();
+
+  let hits = $derived(
+    (response?.data ?? []).map((hit) =>
+      hit.contentId ? withVideoInfo(hit, infoLoader.info.get(hit.contentId)) : hit,
+    ),
   );
+  let displayed = $derived(
+    response ? { ...response, data: filterSearchHits(ngRules, hits) } : null,
+  );
+
+  $effect(() => {
+    const ids = (response?.data ?? [])
+      .filter((hit) => hit.contentId && hit.tags == null)
+      .map((hit) => hit.contentId as string);
+    if (ids.length > 0) {
+      untrack(() => void infoLoader.load(ids));
+    } else if (untrack(() => infoLoader.fetching)) {
+      infoLoader.cancel();
+    }
+  });
   let blockedCount = $derived(
     response && displayed ? response.data.length - displayed.data.length : 0,
   );
@@ -81,7 +102,10 @@
     }
   });
 
-  onDestroy(() => ngUnsub?.());
+  onDestroy(() => {
+    ngUnsub?.();
+    infoLoader.dispose();
+  });
 
   const SUGGEST_DELAY_MS = 250;
   let suggestEnabled = $derived(getBool('search.suggest_enabled'));
@@ -146,45 +170,15 @@
     targets = next;
   }
 
-  function toApiSort(): { field: SearchField; direction: 'asc' | 'desc' } | undefined {
-    if (sortField === 'popularity') {
-      if (engine === 'nvapi') return undefined;
-      return { field: 'viewCounter', direction: 'desc' };
-    }
-    return { field: sortField, direction: sortDir };
-  }
-
   async function runSearch(event?: Event) {
     event?.preventDefault();
     if (!query.trim()) return;
     pending = true;
     error = null;
     try {
-      const popularityRerank = sortField === 'popularity' && engine !== 'nvapi';
-      const apiLimit = popularityRerank ? Math.min(limit * 3, 100) : limit;
-      const apiResp = await searchVideosOnline(
-        {
-          q: query,
-          targets: Array.from(targets),
-          fields: [
-            'contentId',
-            'title',
-            'viewCounter',
-            'commentCounter',
-            'mylistCounter',
-            'lengthSeconds',
-            'thumbnailUrl',
-            'startTime',
-            'tags',
-            'userId',
-            'channelId',
-          ],
-          sort: toApiSort(),
-          limit: apiLimit,
-          offset: 0,
-        },
-        engine,
-      );
+      const options = { query, targets, sortField, sortDir, limit, engine };
+      const popularityRerank = rerankByPopularity(options);
+      const apiResp = await searchVideosOnline(buildSearchQuery(options), engine);
       if (popularityRerank) {
         apiResp.data = sortByPopularity(apiResp.data).slice(0, limit);
       }
@@ -300,6 +294,12 @@
     <div class="error" role="alert">エラー: {error}</div>
   {/if}
 
+  {#if infoLoader.fetching}
+    <div class="tag-progress">
+      タグ・ジャンルを取得中… {infoLoader.done} / {infoLoader.total}
+    </div>
+  {/if}
+
   {#if displayed}
     <div class="meta">
       <span>「{lastQuery}」</span>
@@ -330,6 +330,15 @@
 <style>
   h2 {
     margin-top: 0;
+  }
+  .tag-progress {
+    background: var(--theme-accent-bg, rgba(99, 102, 241, 0.18));
+    border: 1px solid var(--theme-accent-soft, rgba(99, 102, 241, 0.4));
+    color: var(--theme-accent-soft, #a5b4fc);
+    padding: 6px 10px;
+    border-radius: 6px;
+    margin: 8px 0;
+    font-size: 12px;
   }
   .muted {
     color: var(--theme-text-muted);

@@ -1,0 +1,90 @@
+{
+  "yt-dlp": {
+    "version": "2026.12.06",
+    "targets": {
+      "x86_64-pc-windows-msvc": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
+        "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5"
+      },
+      "x86_64-unknown-linux-gnu": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux",
+        "sha256": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046"
+      },
+      "x86_64-unknown-linux-musl": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_musllinux",
+        "sha256": "de21a46c4d117fcf3f5385772a25e906923718a0d9540a5826abb8c77eeead80"
+      },
+      "aarch64-unknown-linux-gnu": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux_aarch64",
+        "sha256": "08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31"
+      },
+      "x86_64-apple-darwin": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos",
+        "sha256": "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417"
+      },
+      "aarch64-apple-darwin": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos",
+        "sha256": "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417"
+      }
+    }
+  },
+  "ffmpeg": {
+    "version": "9.1",
+    "targets": {
+      "x86_64-pc-windows-msvc": {
+        "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+        "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+        "extract": {
+          "format": "zip",
+          "path": "ffmpeg-9.1-essentials_build/bin/ffmpeg.exe",
+          "sha256": "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07"
+        }
+      },
+      "x86_64-unknown-linux-gnu": {
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz",
+        "sha256": "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173",
+        "extract": {
+          "format": "tar.xz",
+          "path": "ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1/bin/ffmpeg",
+          "sha256": "91e5b1045b9cd1f7d5449307f5b10d4a1a149ddd750af1ce1402127463c1c3e2"
+        }
+      },
+      "x86_64-unknown-linux-musl": {
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz",
+        "sha256": "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173",
+        "extract": {
+          "format": "tar.xz",
+          "path": "ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1/bin/ffmpeg",
+          "sha256": "91e5b1045b9cd1f7d5449307f5b10d4a1a149ddd750af1ce1402127463c1c3e2"
+        }
+      },
+      "aarch64-unknown-linux-gnu": {
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linuxarm64-gpl-9.1.tar.xz",
+        "sha256": "4d1269102e02fc809d6564c8c914b955e8210c7cda4a0ae6abaa8601a6388c0f",
+        "extract": {
+          "format": "tar.xz",
+          "path": "ffmpeg-n9.1-7-gb19b76de55-linuxarm64-gpl-9.1/bin/ffmpeg",
+          "sha256": "05ac1835f102a72a7d58554d0056cb588ee6dd0480c436073d1e24cc311606fd"
+        }
+      },
+      "x86_64-apple-darwin": {
+        "url": "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip",
+        "sha256": "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e",
+        "extract": {
+          "format": "zip",
+          "path": "ffmpeg",
+          "sha256": "1d6e304464619a50c36dfc9a6a2f08bc124cef7f7901fa66158b9d5df1da9be2"
+        }
+      },
+      "aarch64-apple-darwin": {
+        "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
+        "sha256": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
+        "extract": {
+          "format": "zip",
+          "path": "ffmpeg",
+          "sha256": "bc18dd239c4e699e080f0d92d3707004a160da54e12f8d4946e4145080143d40"
+        }
+      }
+    }
+  }
+}

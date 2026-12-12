@@ -2,12 +2,9 @@ import { beforeEach, describe, expect, test } from 'vitest';
 import {
   advanceQueue,
   clearQueue,
-  currentItem,
   getQueue,
   hasNextInQueue,
   itemHref,
-  nextItem,
-  prevItem,
   rewindQueue,
   setQueue,
   setQueueIndexByVideoId,
@@ -77,18 +74,6 @@ describe('playbackQueue', () => {
     expect(rewindQueue()?.videoId).toBe('sm1');
     expect(rewindQueue()).toBeNull();
     expect(getQueue()?.index).toBe(0);
-  });
-
-  test('currentItem / nextItem / prevItem reflect the index', () => {
-    setQueue('series', 's', 'S', makeItems(3), 1);
-    expect(currentItem()?.videoId).toBe('sm2');
-    expect(nextItem()?.videoId).toBe('sm3');
-    expect(prevItem()?.videoId).toBe('sm1');
-  });
-
-  test('nextItem returns null at the end', () => {
-    setQueue('series', 's', 'S', makeItems(2), 1);
-    expect(nextItem()).toBeNull();
   });
 
   test('setQueueIndexByVideoId aligns to current video', () => {

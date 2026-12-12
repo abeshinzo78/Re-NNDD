@@ -2,15 +2,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tauri::Manager;
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::api::auth::SessionStore;
+use crate::api::nvapi::{BROWSER_UA, DOMAND_FETCH_HEADERS, NICOVIDEO_REFERER};
 use crate::downloader::tools;
 use crate::error::ApiError;
-
-const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
-    (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
-const NICO_REFERER: &str = "https://www.nicovideo.jp/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MuxOutcome {
@@ -26,16 +22,10 @@ fn session_cookie_header(app: Option<&tauri::AppHandle>) -> Option<String> {
 }
 
 fn domand_headers(cookie_header: Option<&str>) -> String {
-    let mut headers = String::from(
-        "Accept: */*\r\n\
-         Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n\
-         sec-fetch-mode: cors\r\n\
-         sec-fetch-site: same-site\r\n\
-         sec-fetch-dest: empty\r\n\
-         sec-ch-ua: \"Chromium\";v=\"130\", \"Not?A_Brand\";v=\"99\"\r\n\
-         sec-ch-ua-mobile: ?0\r\n\
-         sec-ch-ua-platform: \"Linux\"\r\n",
-    );
+    let mut headers: String = DOMAND_FETCH_HEADERS
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
     if let Some(cookie) = cookie_header {
         headers.push_str("Cookie: ");
         headers.push_str(cookie);
@@ -48,24 +38,9 @@ fn apply_domand_http_options(cmd: &mut tokio::process::Command, cookie_header: O
     cmd.arg("-user_agent")
         .arg(BROWSER_UA)
         .arg("-referer")
-        .arg(NICO_REFERER)
+        .arg(NICOVIDEO_REFERER)
         .arg("-headers")
         .arg(domand_headers(cookie_header));
-}
-
-pub async fn is_ffmpeg_available(app: Option<&tauri::AppHandle>) -> bool {
-    let r = tools::ffmpeg(app);
-    if matches!(r.source, tools::BinarySource::NotFound) {
-        return false;
-    }
-    match tools::tokio_command(&r.command)
-        .arg("-version")
-        .output()
-        .await
-    {
-        Ok(o) => o.status.success(),
-        Err(_) => false,
-    }
 }
 
 pub async fn remux(
@@ -75,7 +50,7 @@ pub async fn remux(
     output: &Path,
 ) -> Result<MuxOutcome, ApiError> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return Ok(MuxOutcome::FfmpegNotFound);
     }
     if output.exists() {
@@ -117,7 +92,7 @@ pub async fn extract_frame(
     seek_sec: f64,
 ) -> Option<Vec<u8>> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return None;
     }
 
@@ -174,7 +149,7 @@ pub async fn extract_frame_from_url(
     seek_sec: f64,
 ) -> Option<Vec<u8>> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return None;
     }
     let cookie_header = session_cookie_header(app);
@@ -247,7 +222,7 @@ pub struct ProbeInfo {
 
 pub async fn probe_video(app: Option<&tauri::AppHandle>, video: &Path) -> Option<ProbeInfo> {
     let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
+    if !ff.is_found() {
         return None;
     }
     let mut cmd = tools::tokio_command(&ff.command);
@@ -317,261 +292,27 @@ fn find_dimensions(line: &str) -> Option<(u32, u32)> {
     None
 }
 
-pub async fn burn_in_comments<F>(
-    app: Option<&tauri::AppHandle>,
-    video: &Path,
-    audio: Option<&Path>,
-    ass_path: &Path,
-    output: &Path,
-    total_duration_sec: f64,
-    mut on_progress: F,
-) -> Result<MuxOutcome, ApiError>
-where
-    F: FnMut(f64),
-{
-    let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
-        return Ok(MuxOutcome::FfmpegNotFound);
-    }
-    if output.exists() {
-        let _ = tokio::fs::remove_file(output).await;
-    }
-
-    let ass_dir = ass_path
-        .parent()
-        .ok_or_else(|| ApiError::Downloader("ass path has no parent directory".to_string()))?;
-    let ass_name = ass_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| ApiError::Downloader("ass path has no file name".to_string()))?;
-
-    let mut cmd = tools::tokio_command(&ff.command);
-    cmd.current_dir(ass_dir);
-    cmd.arg("-hide_banner")
-        .arg("-loglevel")
-        .arg("error")
-        .arg("-nostats")
-        .arg("-progress")
-        .arg("pipe:1")
-        .arg("-y")
-        .arg("-i")
-        .arg(video);
-    if let Some(a) = audio {
-        cmd.arg("-i").arg(a);
-    }
-    cmd.arg("-filter_complex")
-        .arg(format!("[0:v]ass={ass_name}[v]"))
-        .arg("-map")
-        .arg("[v]");
-    if audio.is_some() {
-        cmd.arg("-map").arg("1:a:0");
-    } else {
-        cmd.arg("-map").arg("0:a:0?");
-    }
-    cmd.arg("-c:v")
-        .arg("libx264")
-        .arg("-preset")
-        .arg("veryfast")
-        .arg("-crf")
-        .arg("20")
-        .arg("-pix_fmt")
-        .arg("yuv420p")
-        .arg("-c:a")
-        .arg("copy")
-        .arg("-movflags")
-        .arg("+faststart")
-        .arg(output);
-
-    cmd.stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ApiError::Downloader(format!("failed to spawn ffmpeg: {e}")))?;
-
-    let stderr_handle = child.stderr.take().map(|stderr| {
-        tokio::spawn(async move {
-            let mut buf = String::new();
-            let mut reader = BufReader::new(stderr);
-            let _ = tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut buf).await;
-            buf
-        })
-    });
-
-    if let Some(stdout) = child.stdout.take() {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(sec) = parse_progress_line(&line) {
-                if total_duration_sec > 0.0 {
-                    on_progress((sec / total_duration_sec).clamp(0.0, 1.0));
-                }
-            }
-        }
-    }
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| ApiError::Downloader(format!("failed to wait ffmpeg: {e}")))?;
-
-    let stderr = match stderr_handle {
-        Some(h) => h.await.unwrap_or_default(),
-        None => String::new(),
-    };
-
-    if status.success() {
-        on_progress(1.0);
-        Ok(MuxOutcome::Success)
-    } else {
-        Ok(MuxOutcome::FfmpegFailed { stderr })
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn overlay_comment_frames<F>(
-    app: Option<&tauri::AppHandle>,
-    video: &Path,
-    audio: Option<&Path>,
-    frames_dir: &Path,
-    fps: u32,
-    output: &Path,
-    total_duration_sec: f64,
-    mut on_progress: F,
-) -> Result<MuxOutcome, ApiError>
-where
-    F: FnMut(f64),
-{
-    let ff = tools::ffmpeg(app);
-    if matches!(ff.source, tools::BinarySource::NotFound) {
-        return Ok(MuxOutcome::FfmpegNotFound);
-    }
-    if output.exists() {
-        let _ = tokio::fs::remove_file(output).await;
-    }
-
-    let frame_pattern = frames_dir.join("%06d.png").to_string_lossy().into_owned();
-
-    let mut cmd = tools::tokio_command(&ff.command);
-    cmd.arg("-hide_banner")
-        .arg("-loglevel")
-        .arg("error")
-        .arg("-nostats")
-        .arg("-progress")
-        .arg("pipe:1")
-        .arg("-y")
-        .arg("-i")
-        .arg(video);
-    if let Some(a) = audio {
-        cmd.arg("-i").arg(a);
-    }
-    cmd.arg("-framerate")
-        .arg(fps.to_string())
-        .arg("-i")
-        .arg(&frame_pattern)
-        .arg("-filter_complex")
-        .arg("[0:v][1:v]overlay[out]")
-        .arg("-map")
-        .arg("[out]");
-    if audio.is_some() {
-        cmd.arg("-map").arg("1:a:0");
-    } else {
-        cmd.arg("-map").arg("0:a:0?");
-    }
-    cmd.arg("-c:v")
-        .arg("libx264")
-        .arg("-preset")
-        .arg("veryfast")
-        .arg("-crf")
-        .arg("20")
-        .arg("-pix_fmt")
-        .arg("yuv420p")
-        .arg("-c:a")
-        .arg("copy")
-        .arg("-movflags")
-        .arg("+faststart")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ApiError::Downloader(format!("failed to spawn ffmpeg: {e}")))?;
-
-    let stderr_handle = {
-        let stderr = child.stderr.take();
-        stderr.map(|s| {
-            tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let mut buf = Vec::new();
-                let mut reader = tokio::io::BufReader::new(s);
-                reader
-                    .read_to_end(&mut buf)
-                    .await
-                    .map(|_| String::from_utf8_lossy(&buf).into_owned())
-                    .unwrap_or_default()
-            })
-        })
-    };
-
-    if let Some(stdout) = child.stdout.take() {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let mut lines = BufReader::new(stdout).lines();
-        let duration = if total_duration_sec > 0.0 {
-            total_duration_sec
-        } else {
-            1.0
-        };
-        loop {
-            let line = match lines.next_line().await {
-                Ok(Some(l)) => l,
-                _ => break,
-            };
-            if line.starts_with("progress=") && line.contains("end") {
-                break;
-            }
-            if let Some(sec) = parse_progress_line(&line) {
-                let p = (sec / duration).clamp(0.0, 1.0);
-                on_progress(p);
-            }
-        }
-    }
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| ApiError::Downloader(format!("failed to wait ffmpeg: {e}")))?;
-
-    let stderr = match stderr_handle {
-        Some(h) => h.await.unwrap_or_default(),
-        None => String::new(),
-    };
-
-    if status.success() {
-        on_progress(1.0);
-        Ok(MuxOutcome::Success)
-    } else {
-        Ok(MuxOutcome::FfmpegFailed { stderr })
-    }
-}
-
-fn parse_progress_line(line: &str) -> Option<f64> {
-    let line = line.trim();
-    if let Some(v) = line.strip_prefix("out_time_us=") {
-        return v.trim().parse::<f64>().ok().map(|us| us / 1_000_000.0);
-    }
-    if let Some(v) = line.strip_prefix("out_time_ms=") {
-        return v.trim().parse::<f64>().ok().map(|us| us / 1_000_000.0);
-    }
-    if let Some(v) = line.strip_prefix("out_time=") {
-        return parse_timecode(v.trim());
-    }
-    None
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn domand_headers_mimic_the_browser_player() {
+        let expected = "Accept: */*\r\n\
+             Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n\
+             sec-fetch-mode: cors\r\n\
+             sec-fetch-site: same-site\r\n\
+             sec-fetch-dest: empty\r\n\
+             sec-ch-ua: \"Chromium\";v=\"130\", \"Not?A_Brand\";v=\"99\"\r\n\
+             sec-ch-ua-mobile: ?0\r\n\
+             sec-ch-ua-platform: \"Linux\"\r\n";
+        assert_eq!(domand_headers(None), expected);
+        assert_eq!(
+            domand_headers(Some("user_session=a; domand_bid=b")),
+            format!("{expected}Cookie: user_session=a; domand_bid=b\r\n")
+        );
+    }
 
     #[test]
     fn parse_probe_extracts_dims_and_duration() {
@@ -611,13 +352,5 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'video.mp4':
     fn dimensions_ignores_aspect_ratio() {
         let line = "Video: h264, yuv420p, 1920x1080 [SAR 1:1 DAR 16x9], 30 fps";
         assert_eq!(find_dimensions(line), Some((1920, 1080)));
-    }
-
-    #[test]
-    fn progress_line_parsing() {
-        assert!((parse_progress_line("out_time_us=2500000").unwrap() - 2.5).abs() < 0.001);
-        assert!((parse_progress_line("out_time=0:00:05.00").unwrap() - 5.0).abs() < 0.001);
-        assert_eq!(parse_progress_line("frame=10"), None);
-        assert_eq!(parse_progress_line("progress=continue"), None);
     }
 }

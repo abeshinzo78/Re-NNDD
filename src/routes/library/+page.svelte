@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { convertFileSrc } from '@tauri-apps/api/core';
   import {
     cleanupStorage,
     deleteLibraryVideo,
@@ -17,7 +16,8 @@
     type UploaderInfo,
   } from '$lib/api';
   import { formatDuration, formatNumber } from '$lib/format';
-  import { setQueue, itemHref, type PlaybackQueueItem } from '$lib/stores/playbackQueue';
+  import { startQueue } from '$lib/playQueue';
+  import type { PlaybackQueueItem } from '$lib/stores/playbackQueue';
   import { createSmartPlaylist } from '$lib/stores/smartPlaylists';
   import {
     activeFilterCount,
@@ -43,8 +43,13 @@
     type LibraryFilterState,
     type LibrarySortKey,
   } from '$lib/stores/libraryQuery';
-  import { thumbFallback } from '$lib/thumbnail';
-  import VideoActionMenu from '$lib/VideoActionMenu.svelte';
+  import {
+    formatTotalDuration,
+    relativeDate,
+    uploaderKey,
+    uploaderLabel,
+  } from '$lib/library/format';
+  import LibraryVideoCard from '$lib/library/LibraryVideoCard.svelte';
 
   let filter = $state<LibraryFilterState>(loadLibraryFilter());
 
@@ -99,10 +104,14 @@
   let facetsDisabled = $derived(filter.mode === 'comments');
   const facetDisabledHint = 'タグ・解像度の絞り込みは「動画」検索でのみ使えます。';
 
-  function update(patch: Partial<LibraryFilterState>) {
-    filter = patchLibraryFilter(filter, patch);
+  function setFilter(next: LibraryFilterState) {
+    filter = next;
     saveLibraryFilter(filter);
     void refresh();
+  }
+
+  function update(patch: Partial<LibraryFilterState>) {
+    setFilter(patchLibraryFilter(filter, patch));
   }
 
   let requestSeq = 0;
@@ -126,20 +135,37 @@
     }
   }
 
-  async function refreshVideos(seq: number) {
-    const result = await queryLibraryVideos(buildLibraryQuery(filter));
+  /**
+   * 現在の条件で 1 ページ取得して `apply` に渡す。ページ番号が結果件数を超えていたら
+   * 最終ページに詰めて取り直す。`fetchPage` は呼ばれた時点の `filter` を使うこと。
+   */
+  async function fetchClampedPage<T>(
+    seq: number,
+    fetchPage: () => Promise<{ items: T[]; totalCount: number }>,
+    apply: (page: { items: T[]; totalCount: number }) => void,
+  ) {
+    const result = await fetchPage();
     if (seq !== requestSeq) return;
-    items = result.items;
-    totalCount = result.totalCount;
+    apply(result);
     const clamped = clampPage(filter, result.totalCount);
     if (clamped !== filter) {
       filter = clamped;
       saveLibraryFilter(filter);
-      const retry = await queryLibraryVideos(buildLibraryQuery(filter));
+      const retry = await fetchPage();
       if (seq !== requestSeq) return;
-      items = retry.items;
-      totalCount = retry.totalCount;
+      apply(retry);
     }
+  }
+
+  async function refreshVideos(seq: number) {
+    await fetchClampedPage(
+      seq,
+      () => queryLibraryVideos(buildLibraryQuery(filter)),
+      (page) => {
+        items = page.items;
+        totalCount = page.totalCount;
+      },
+    );
   }
 
   async function refreshComments(seq: number) {
@@ -148,27 +174,14 @@
       commentTotal = 0;
       return;
     }
-    const result = await searchLibraryComments(
-      filter.q.trim(),
-      filter.page * filter.pageSize,
-      filter.pageSize,
+    await fetchClampedPage(
+      seq,
+      () => searchLibraryComments(filter.q.trim(), filter.page * filter.pageSize, filter.pageSize),
+      (page) => {
+        commentHits = page.items;
+        commentTotal = page.totalCount;
+      },
     );
-    if (seq !== requestSeq) return;
-    commentHits = result.items;
-    commentTotal = result.totalCount;
-    const clamped = clampPage(filter, result.totalCount);
-    if (clamped !== filter) {
-      filter = clamped;
-      saveLibraryFilter(filter);
-      const retry = await searchLibraryComments(
-        filter.q.trim(),
-        filter.page * filter.pageSize,
-        filter.pageSize,
-      );
-      if (seq !== requestSeq) return;
-      commentHits = retry.items;
-      commentTotal = retry.totalCount;
-    }
   }
 
   async function refreshFacets() {
@@ -203,9 +216,7 @@
     const next = addTagFilter(filter, tagInput);
     tagInput = '';
     if (next === filter) return;
-    filter = next;
-    saveLibraryFilter(filter);
-    void refresh();
+    setFilter(next);
   }
 
   function onTagKeydown(e: KeyboardEvent) {
@@ -217,9 +228,7 @@
   function onRemoveTag(tag: string) {
     const next = removeTagFilter(filter, tag);
     if (next === filter) return;
-    filter = next;
-    saveLibraryFilter(filter);
-    void refresh();
+    setFilter(next);
   }
 
   function toggleTagFilter(tag: string) {
@@ -228,15 +237,11 @@
       ? removeTagFilter(filter, tag)
       : addTagFilter(filter, tag);
     if (next === filter) return;
-    filter = next;
-    saveLibraryFilter(filter);
-    void refresh();
+    setFilter(next);
   }
 
   function onClearFilters() {
-    filter = clearLibraryFilters(filter);
-    saveLibraryFilter(filter);
-    void refresh();
+    setFilter(clearLibraryFilters(filter));
   }
 
   function toggleSortOrder() {
@@ -263,16 +268,6 @@
     }
     const sep = key.indexOf(':');
     update({ uploaderType: key.slice(0, sep), uploaderId: key.slice(sep + 1) });
-  }
-
-  function uploaderKey(uploaderId: string, uploaderType: string | null | undefined): string {
-    return uploaderId ? `${uploaderType ?? ''}:${uploaderId}` : '';
-  }
-
-  function uploaderLabel(u: UploaderInfo): string {
-    const name = u.uploaderName ?? `ID:${u.uploaderId}`;
-    const kind = u.uploaderType === 'channel' ? '[ch] ' : '';
-    return u.videoCount > 0 ? `${kind}${name} (${u.videoCount})` : `${kind}${name}`;
   }
 
   function onSortChange(sortBy: LibrarySortKey) {
@@ -331,36 +326,6 @@
     }
   }
 
-  function uniqueTags(tags: string[]): string[] {
-    return Array.from(new Set(tags));
-  }
-
-  function thumbSrc(item: LibraryVideoRow): string | undefined {
-    if (item.localThumbnailPath) return convertFileSrc(item.localThumbnailPath);
-    return item.thumbnailUrl ?? undefined;
-  }
-
-  function relativeDate(unix: number | null): string {
-    if (!unix) return '';
-    const d = new Date(unix * 1000);
-    return d.toLocaleDateString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit' });
-  }
-
-  function shortResolution(res: string | null): string | null {
-    if (!res) return null;
-    const m = /^\s*(\d+)x(\d+)\s*$/.exec(res);
-    if (!m) return res;
-    const h = Number(m[2]);
-    return Number.isFinite(h) ? `${h}p` : res;
-  }
-
-  function formatTotalDuration(sec: number): string {
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    if (h > 0) return `${formatNumber(h)} 時間 ${m} 分`;
-    return `${m} 分`;
-  }
-
   function toQueueItems(): PlaybackQueueItem[] {
     return items.map((it) => ({
       videoId: it.id,
@@ -376,8 +341,8 @@
     if (queueItems.length === 0) return;
     const summary = summarizeLibraryFilter(filter);
     const label = summary === '条件なし' ? 'ライブラリ' : `ライブラリ (${summary})`;
-    setQueue('library', 'library', label, queueItems, 0);
-    void goto(itemHref(queueItems[0]));
+    const href = startQueue('library', 'library', label, queueItems, 0);
+    if (href) void goto(href);
   }
 
   function saveAsSmartPlaylist() {
@@ -798,93 +763,13 @@
   {:else}
     <div class="grid">
       {#each items as item (item.id)}
-        <div class="card-wrap">
-          <a class="card" href={`/library/${item.id}?from=library`}>
-            <div class="thumb-wrap">
-              {#if thumbSrc(item)}
-                <img
-                  class="thumb"
-                  src={thumbSrc(item)}
-                  alt=""
-                  loading="lazy"
-                  use:thumbFallback={{ videoId: item.id }}
-                />
-              {:else}
-                <div class="thumb-placeholder">?</div>
-              {/if}
-              {#if shortResolution(item.resolution)}
-                <span class="resolution" title={item.resolution ?? ''}>
-                  {shortResolution(item.resolution)}
-                </span>
-              {/if}
-              <span class="duration">{formatDuration(item.durationSec)}</span>
-            </div>
-            <div class="meta">
-              <h3 class="title" title={item.title}>{item.title}</h3>
-              <div class="row muted">
-                {#if item.uploaderName}<span class="uploader">{item.uploaderName}</span>{/if}
-                {#if item.viewCount != null}
-                  <span class="dot">·</span>
-                  <span>{formatNumber(item.viewCount)} 再生</span>
-                {/if}
-              </div>
-              <div class="row muted small">
-                <span>DL {relativeDate(item.downloadedAt)}</span>
-                {#if item.resolution}
-                  <span class="dot">·</span>
-                  <span>{item.resolution}</span>
-                {/if}
-                {#if item.playCount > 0}
-                  <span class="dot">·</span>
-                  <span title="ライブラリでの再生回数">▶ {formatNumber(item.playCount)}</span>
-                {/if}
-              </div>
-              {#if item.tags.length > 0}
-                {@const tags = uniqueTags(item.tags)}
-                <div class="tags">
-                  {#each tags.slice(0, 4) as tag (tag)}
-                    <span class="tag">{tag}</span>
-                  {/each}
-                  {#if tags.length > 4}
-                    <span class="tag muted">+{tags.length - 4}</span>
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          </a>
-          {#if item.uploaderId}
-            <button
-              type="button"
-              class="uploader-btn"
-              class:on={filter.uploaderId === item.uploaderId}
-              title={filter.uploaderId === item.uploaderId
-                ? '投稿者の絞り込みを外す'
-                : `「${item.uploaderName ?? item.uploaderId}」の動画だけ表示`}
-              onclick={(e) => filterByUploader(item, e)}>👤</button
-            >
-          {/if}
-          <button
-            type="button"
-            class="del-btn"
-            disabled={deleting === item.id}
-            title="ライブラリから完全削除"
-            onclick={(e) => onDelete(item, e)}>{deleting === item.id ? '…' : '×'}</button
-          >
-          <div class="plugin-menu-wrap">
-            <VideoActionMenu
-              video={{
-                contentId: item.id,
-                videoId: item.id,
-                title: item.title,
-                thumbnailUrl: thumbSrc(item),
-                lengthSeconds: item.durationSec ?? null,
-                viewCounter: item.viewCount ?? null,
-                source: 'library',
-              }}
-              compact={true}
-            />
-          </div>
-        </div>
+        <LibraryVideoCard
+          {item}
+          uploaderFiltered={filter.uploaderId === item.uploaderId}
+          deleting={deleting === item.id}
+          onFilterUploader={(e) => filterByUploader(item, e)}
+          onDelete={(e) => onDelete(item, e)}
+        />
       {/each}
     </div>
   {/if}
@@ -1221,167 +1106,7 @@
     grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
     gap: 14px;
   }
-  .card-wrap {
-    position: relative;
-  }
-  .del-btn {
-    position: absolute;
-    top: 6px;
-    right: 6px;
-    z-index: 2;
-    background: var(--theme-overlay-strong);
-    color: var(--theme-on-overlay);
-    border: 1px solid var(--theme-danger-border);
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    cursor: pointer;
-    font-size: 14px;
-    line-height: 1;
-    padding: 0;
-    opacity: 0;
-    transition: opacity 0.1s;
-  }
-  .card-wrap:hover .del-btn {
-    opacity: 1;
-  }
-  .del-btn:hover {
-    background: var(--theme-danger-bg);
-  }
-  .del-btn:disabled {
-    opacity: 0.5;
-    cursor: wait;
-  }
-  .uploader-btn {
-    position: absolute;
-    top: 6px;
-    left: 6px;
-    z-index: 2;
-    background: var(--theme-overlay-strong);
-    color: var(--theme-on-overlay);
-    border: 1px solid var(--theme-border-strong);
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    cursor: pointer;
-    font-size: 12px;
-    line-height: 1;
-    padding: 0;
-    opacity: 0;
-    transition: opacity 0.1s;
-  }
-  .card-wrap:hover .uploader-btn,
-  .uploader-btn.on {
-    opacity: 1;
-  }
-  .uploader-btn.on {
-    border-color: var(--theme-accent);
-  }
-  .plugin-menu-wrap {
-    position: absolute;
-    bottom: 6px;
-    right: 6px;
-    z-index: 2;
-    opacity: 0;
-    transition: opacity 0.1s;
-  }
-  .card-wrap:hover .plugin-menu-wrap {
-    opacity: 1;
-  }
-  .card {
-    display: block;
-    background: var(--theme-surface-2);
-    border: 1px solid var(--theme-border);
-    border-radius: 8px;
-    overflow: hidden;
-    text-decoration: none;
-    color: inherit;
-    transition:
-      background 0.1s,
-      border-color 0.1s,
-      transform 0.1s;
-  }
-  .card:hover {
-    background: var(--theme-surface-4);
-    border-color: var(--theme-border-focus);
-    transform: translateY(-1px);
-  }
-  .thumb-wrap {
-    position: relative;
-    aspect-ratio: 16 / 9;
-    background: var(--theme-bg);
-  }
-  .thumb {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-  .thumb-placeholder {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    height: 100%;
-    color: var(--theme-text-faint);
-    font-size: 32px;
-  }
-  .duration {
-    position: absolute;
-    right: 6px;
-    bottom: 6px;
-    background: var(--theme-overlay-strong);
-    color: var(--theme-on-overlay);
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-  }
-  .resolution {
-    position: absolute;
-    left: 6px;
-    bottom: 6px;
-    background: var(--theme-accent);
-    color: var(--theme-accent-fg);
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-size: 10px;
-    font-weight: 500;
-  }
-  .meta {
-    padding: 10px 12px;
-  }
-  .title {
-    font-size: 14px;
-    margin: 0 0 6px;
-    line-height: 1.3;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    margin-top: 4px;
-  }
   .dot {
     color: var(--theme-text-faint);
-  }
-  .tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-top: 6px;
-  }
-  .tag {
-    background: var(--theme-border);
-    color: var(--theme-chip-text);
-    padding: 1px 8px;
-    border-radius: 999px;
-    font-size: 11px;
   }
 </style>

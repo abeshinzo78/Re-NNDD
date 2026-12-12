@@ -1,5 +1,3 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-
 function htmlEscape(input: string): string {
   return input
     .replace(/&/g, '&amp;')
@@ -119,11 +117,11 @@ export function buildServerResponseJson(opts: FixtureBuildOptions): string {
   return JSON.stringify(body);
 }
 
-export function buildFixtureHtml(
-  opts: FixtureBuildOptions,
-  attributeOrder: 'name-first' | 'content-first' = 'name-first',
+function wrapServerResponseHtml(
+  json: string,
+  title: string,
+  attributeOrder: 'name-first' | 'content-first',
 ): string {
-  const json = buildServerResponseJson(opts);
   const escaped = htmlEscape(json);
   const meta =
     attributeOrder === 'name-first'
@@ -133,7 +131,7 @@ export function buildFixtureHtml(
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<title>ranking fixture: ${opts.label} ${opts.term}</title>
+<title>${title}</title>
 ${meta}
 </head>
 <body>
@@ -142,18 +140,52 @@ ${meta}
 </html>`;
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/') ?? ''}`) {
-  const out = process.argv[2];
-  if (out === undefined) {
-    process.stderr.write('usage: build-fixture <out.html>\n');
-    process.exit(1);
-  }
-  const html = buildFixtureHtml({
-    featuredKey: '4eet3ca4',
-    label: 'ゲーム',
-    term: 'hour',
-    itemCount: 5,
+export function buildFixtureHtml(
+  opts: FixtureBuildOptions,
+  attributeOrder: 'name-first' | 'content-first' = 'name-first',
+): string {
+  return wrapServerResponseHtml(
+    buildServerResponseJson(opts),
+    `ranking fixture: ${opts.label} ${opts.term}`,
+    attributeOrder,
+  );
+}
+
+export type WatchFixtureTag = { name: string; isLocked: boolean };
+
+export type WatchFixtureGenre = { key?: string; label?: string; isNotSet?: boolean } | null;
+
+export function buildWatchServerResponseJson(
+  tags: ReadonlyArray<WatchFixtureTag>,
+  genre: WatchFixtureGenre = { key: 'game', label: 'ゲーム', isNotSet: false },
+): string {
+  return JSON.stringify({
+    meta: { status: 200, code: 'HTTP_200' },
+    data: {
+      metadata: { title: 'テスト動画 - ニコニコ動画' },
+      response: {
+        $watchV4: {
+          data: {
+            responseType: 'normal',
+            video: { id: 'sm9', title: 'テスト動画' },
+            tags: { items: tags, hasR18Tag: false, isPublishedNicoscript: false },
+            genre,
+          },
+        },
+        pcweb: {},
+      },
+    },
   });
-  writeFileSync(out, html, 'utf8');
-  process.stdout.write(`wrote ${out} (${readFileSync(out).length} bytes)\n`);
+}
+
+export function buildWatchHtml(
+  tags: ReadonlyArray<WatchFixtureTag>,
+  attributeOrder: 'name-first' | 'content-first' = 'name-first',
+  genre?: WatchFixtureGenre,
+): string {
+  return wrapServerResponseHtml(
+    buildWatchServerResponseJson(tags, genre),
+    'watch fixture',
+    attributeOrder,
+  );
 }

@@ -25,12 +25,6 @@ export function getHistory(): HistoryItem[] {
   }
 }
 
-export function getHistoryFiltered(source?: HistorySource): HistoryItem[] {
-  const all = getHistory();
-  if (!source) return all;
-  return all.filter((h) => (h.source ?? 'online') === source);
-}
-
 function withoutEntry(list: HistoryItem[], videoId: string, source?: HistorySource): HistoryItem[] {
   const s = source ?? 'online';
   return list.filter((h) => !(h.videoId === videoId && (h.source ?? 'online') === s));

@@ -6,6 +6,7 @@
   import { quickDownload } from '$lib/quickDownload';
   import { pluginItemActions } from '$lib/plugins/registry';
   import { thumbFallback } from '$lib/thumbnail';
+  import { createFlash } from '$lib/flash.svelte';
 
   type Props = {
     hit: SearchHit;
@@ -21,8 +22,7 @@
   let menuOpen = $state(false);
   let menuButtonEl: HTMLButtonElement | null = $state(null);
   let menuEl: HTMLDivElement | null = $state(null);
-  let toast = $state<string | null>(null);
-  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  const toast = createFlash<string>(1800);
 
   let tagsList = $derived(hit.tags ? hit.tags.split(/\s+/).filter(Boolean) : []);
   let pluginActionsForHit = $derived(
@@ -62,9 +62,7 @@
   );
 
   function showToast(msg: string) {
-    toast = msg;
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast = null), 1800);
+    toast.show(msg);
   }
 
   let dlPending = $state(false);
@@ -102,7 +100,7 @@
   onMount(() => document.addEventListener('mousedown', onDocClick));
   onDestroy(() => {
     document.removeEventListener('mousedown', onDocClick);
-    if (toastTimer) clearTimeout(toastTimer);
+    toast.dispose();
   });
 </script>
 
@@ -239,8 +237,8 @@
     {/if}
   </div>
 
-  {#if toast}
-    <div class="toast" role="status">{toast}</div>
+  {#if toast.value}
+    <div class="toast" role="status">{toast.value}</div>
   {/if}
 </li>
 

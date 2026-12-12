@@ -1,10 +1,14 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { beforeNavigate, goto } from '$app/navigation';
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import Player from '$lib/player/Player.svelte';
   import CommentList from '$lib/player/CommentList.svelte';
   import QueueBanner from '$lib/QueueBanner.svelte';
+  import PipPlaceholder from '$lib/player/PipPlaceholder.svelte';
+  import CommentSnapshots from '$lib/library/CommentSnapshots.svelte';
+  import BurnInExportPanel from '$lib/burnin/BurnInExportPanel.svelte';
+  import { BurnInExportController } from '$lib/burnin/exportController.svelte';
   import {
     deleteLibraryVideo,
     dtoToPlayerComment,
@@ -18,11 +22,8 @@
     deleteCommentSnapshot,
     updateSnapshotNote,
     refetchVideoComments,
-    runBurnInExport,
     type CommentSnapshotRow,
   } from '$lib/api';
-  import { open as shellOpen } from '@tauri-apps/plugin-shell';
-  import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { formatDate, formatDuration, formatNumber, videoUrl } from '$lib/format';
   import type { PlayerComment } from '$lib/player/types';
   import { filterComments, listNgRules, subscribeNgRules, type NgRule } from '$lib/stores/ngRules';
@@ -30,16 +31,25 @@
   import { addHistory } from '$lib/stores/history';
   import { getBool, getStr, loadSettings } from '$lib/stores/settings.svelte';
   import { sanitizeDescriptionHtml } from '$lib/sanitize';
-  import { thumbFallback } from '$lib/thumbnail';
   import { miniPlayer } from '$lib/player/miniPlayerStore.svelte';
+  import { createPanelResize } from '$lib/player/panelResize.svelte';
   import {
-    advanceQueue,
-    getQueue,
-    hasNextInQueue,
-    itemHref,
-    setQueueIndexByVideoId,
-    subscribeQueue,
-  } from '$lib/stores/playbackQueue';
+    isPipBusy,
+    isPipPlayingHere,
+    isPipPlayingOther,
+    openPipOnLeave,
+    pollWhileHandingOff,
+    togglePipFor,
+  } from '$lib/player/pipHandoff.svelte';
+  import { readResumePosition, writeResumePosition } from '$lib/player/resumePosition';
+  import {
+    advanceQueueAfter,
+    computeDefaultLoop,
+    localBackLink,
+    shouldForceAutoplay,
+    tagSearchHref,
+  } from '$lib/player/watchPage';
+  import { setQueueIndexByVideoId, subscribeQueue } from '$lib/stores/playbackQueue';
 
   let local = $state<LocalPlaybackPayload | null>(null);
   let localSrc = $state<string | null>(null);
@@ -75,68 +85,16 @@
   let loop = $state(false);
   let loopUserSet = $state(false);
 
-  function computeDefaultLoop(id: string): boolean {
-    if (!getBool('playback.always_loop')) return false;
-    const fromQueue = page.url.searchParams.get('from') === 'queue';
-    return !(fromQueue && hasNextInQueue(id));
-  }
-
-  function shouldForceAutoplay(id: string): boolean {
-    if (page.url.searchParams.get('from') !== 'queue') return false;
-    const q = getQueue();
-    if (!q) return false;
-    return q.items[q.index]?.videoId === id;
-  }
-
   const unsubQueueLoop = subscribeQueue(() => {
     if (loopUserSet) return;
     const id = local?.videoId ?? videoId;
     if (!id) return;
-    loop = computeDefaultLoop(id);
+    loop = computeDefaultLoop(page.url, id);
   });
 
-  let panelWidth = $state(320);
-  let dragging = $state(false);
-  let dragStartX = 0;
-  let dragStartWidth = 0;
+  const panel = createPanelResize();
 
-  let backHref = $state('/library');
-  let backLabel = $state('← ライブラリに戻る');
-
-  $effect(() => {
-    const from = page.url.searchParams.get('from');
-    if (from === 'history') {
-      backHref = '/history';
-      backLabel = '← 履歴に戻る';
-    } else if (from === 'queue') {
-      const q = getQueue();
-      if (q) {
-        if (q.context === 'mylist') {
-          backHref = `/playlists?mylistId=${encodeURIComponent(q.contextId)}`;
-          backLabel = `← マイリスト「${q.label}」に戻る`;
-        } else if (q.context === 'smart') {
-          backHref = `/playlists/smart/${q.contextId}`;
-          backLabel = `← スマートプレイリスト「${q.label}」に戻る`;
-        } else if (q.context === 'series') {
-          backHref = `/series/${q.contextId}`;
-          backLabel = `← シリーズ「${q.label}」に戻る`;
-        } else {
-          backHref = '/library';
-          backLabel = '← ライブラリに戻る';
-        }
-      } else {
-        backHref = '/library';
-        backLabel = '← ライブラリに戻る';
-      }
-    } else {
-      backHref = '/library';
-      backLabel = '← ライブラリに戻る';
-    }
-  });
-
-  function tagSearchHref(tag: string): string {
-    return `/search?q=${encodeURIComponent(tag)}&targets=tagsExact`;
-  }
+  let back = $derived(localBackLink(page.url));
 
   async function load(id: string) {
     if (!id) return;
@@ -152,7 +110,7 @@
 
     try {
       const [, result] = await Promise.all([loadSettings(), prepareLocalPlayback(id)]);
-      loop = computeDefaultLoop(id);
+      loop = computeDefaultLoop(page.url, id);
       loopUserSet = false;
       if (loadingFor !== id) return;
       if (!result) {
@@ -222,15 +180,8 @@
   }
 
   function handleEnded() {
-    if (!getBool('playback.autoplay_queue')) return;
-    const q = getQueue();
-    if (!q) return;
-    const idx = q.items.findIndex((it) => it.videoId === (local?.videoId ?? videoId));
-    if (idx < 0) return;
-    const nxt = q.items[idx + 1];
-    if (!nxt) return;
-    advanceQueue();
-    void goto(itemHref(nxt));
+    const next = advanceQueueAfter(local?.videoId ?? videoId);
+    if (next) void goto(next);
   }
 
   function getResumePosition(id: string): number {
@@ -242,24 +193,13 @@
     const pipPos = miniPlayer.consumeReturnPosition(id);
     if (pipPos > 0) return pipPos;
     if (!getBool('playback.resume_enabled')) return 0;
-    try {
-      return Number(localStorage.getItem(`resume:${id}`)) || 0;
-    } catch {
-      return 0;
-    }
-  }
-  function saveResumePosition(id: string, t: number) {
-    try {
-      localStorage.setItem(`resume:${id}`, String(Math.floor(t)));
-    } catch {
-      /* */
-    }
+    return readResumePosition(id);
   }
 
   function handleTimeUpdate(time: number) {
     currentTime = time;
     if (local && time > 0) {
-      saveResumePosition(local.videoId, time);
+      writeResumePosition(local.videoId, time);
     }
     if (
       local &&
@@ -269,21 +209,6 @@
     ) {
       miniPlayer.setHandoffTime(time);
     }
-  }
-
-  function startDrag(e: MouseEvent) {
-    e.preventDefault();
-    dragging = true;
-    dragStartX = e.clientX;
-    dragStartWidth = panelWidth;
-  }
-  function onMove(e: MouseEvent) {
-    if (!dragging) return;
-    const delta = dragStartX - e.clientX;
-    panelWidth = Math.max(200, Math.min(600, dragStartWidth + delta));
-  }
-  function stopDrag() {
-    dragging = false;
   }
 
   let remuxing = $state(false);
@@ -304,14 +229,7 @@
 
   function openPipForCurrentVideo(): boolean {
     if (!local || !localSrc) return false;
-    if (miniPlayer.active && miniPlayer.source?.videoId === local.videoId) return false;
-    if (
-      miniPlayer.active &&
-      !!miniPlayer.source?.videoId &&
-      miniPlayer.source.videoId !== local.videoId
-    ) {
-      return false;
-    }
+    if (isPipBusy(local.videoId)) return false;
     const vid = playerRef?.getVideo();
     const t = vid?.currentTime ?? currentTime ?? 0;
     const wasPlaying = vid != null && !vid.paused && !vid.ended;
@@ -321,11 +239,7 @@
     const snapAudio = localAudioSrc ?? undefined;
     const snapHref = page.url.pathname + (page.url.search ?? '');
     if (snapVideoId) {
-      try {
-        localStorage.setItem(`resume:${snapVideoId}`, String(Math.floor(t)));
-      } catch {
-        /* ignore */
-      }
+      writeResumePosition(snapVideoId, t);
     }
     miniPlayer.open({
       source: {
@@ -346,24 +260,11 @@
   }
 
   function togglePip() {
-    if (miniPlayer.active && miniPlayer.source?.videoId === (local?.videoId ?? '')) {
-      miniPlayer.close();
-      return;
-    }
-    openPipForCurrentVideo();
+    togglePipFor(local?.videoId ?? '', openPipForCurrentVideo);
   }
 
-  let pipActiveForThis = $derived(
-    miniPlayer.active &&
-      miniPlayer.audioOwned &&
-      miniPlayer.source?.videoId === (local?.videoId ?? ''),
-  );
-
-  let pipActiveForOther = $derived(
-    miniPlayer.active &&
-      !!miniPlayer.source?.videoId &&
-      miniPlayer.source.videoId !== (local?.videoId ?? ''),
-  );
+  let pipActiveForThis = $derived(isPipPlayingHere(local?.videoId ?? ''));
+  let pipActiveForOther = $derived(isPipPlayingOther(local?.videoId ?? ''));
   let pipExpandHref = $derived(miniPlayer.expandHref || '/');
   let pipOtherTitle = $derived(miniPlayer.title || 'ミニプレイヤー');
   $effect(() => {
@@ -372,26 +273,15 @@
     }
   });
 
-  $effect(() => {
-    if (!local) return;
-    if (!miniPlayer.active) return;
-    if (miniPlayer.audioOwned) return;
-    if (miniPlayer.source?.videoId !== local.videoId) return;
-    const id = setInterval(() => {
+  pollWhileHandingOff(
+    () => local?.videoId,
+    () => {
       const v = playerRef?.getVideo();
       if (v) miniPlayer.setSourcePaused(v.paused || v.ended);
-    }, 200);
-    return () => clearInterval(id);
-  });
+    },
+  );
 
-  beforeNavigate((nav) => {
-    if (!getBool('pip.auto_navigate')) return;
-    const toPath = nav.to?.url.pathname;
-    const fromPath = nav.from?.url.pathname;
-    if (!toPath || toPath === fromPath) return;
-    if (/^\/video\//.test(toPath) || /^\/library\//.test(toPath)) return;
-    openPipForCurrentVideo();
-  });
+  openPipOnLeave(openPipForCurrentVideo);
 
   async function onDelete(id: string) {
     if (!confirm('ライブラリから完全削除しますか？')) return;
@@ -490,115 +380,20 @@
     }
   }
 
-  let burnInOpen = $state(false);
-  let burnInRunning = $state(false);
-  let burnInPercent = $state(0);
-  let burnInPhase = $state<'render' | 'encode' | null>(null);
-  let burnInMessage = $state<string | null>(null);
-  let burnInResultPath = $state<string | null>(null);
-  let binFontScale = $state(1.0);
-  let binOpacity = $state(1.0);
-  let binWidth = $state<number | null>(null);
-  let binFps = $state(30);
-  let binOutputDir = $state<string | null>(null);
-  let burnInAbort: AbortController | null = null;
-
-  const widthPresets = [
-    { label: '元動画準拠', value: null },
-    { label: '1920×1080', value: 1920 },
-    { label: '1280×720', value: 1280 },
-    { label: '854×480', value: 854 },
-    { label: '640×360', value: 640 },
-  ];
-
-  async function pickOutputDir() {
-    try {
-      const selected = await openDialog({ directory: true, multiple: false });
-      if (typeof selected === 'string') binOutputDir = selected;
-    } catch {
-      // user cancelled
-    }
-  }
-
-  async function onBurnIn(vid: string) {
-    if (burnInRunning) return;
-    if (activeSnapshotId == null) {
-      burnInMessage = '焼き込むスナップショットを選択してください';
-      return;
-    }
-    burnInRunning = true;
-    burnInPercent = 0;
-    burnInPhase = 'render';
-    burnInMessage = null;
-    burnInResultPath = null;
-    burnInAbort = new AbortController();
-    try {
-      const dto = await loadSnapshotComments(activeSnapshotId);
-      const snapComments = dto.map(dtoToPlayerComment);
-      if (snapComments.length === 0) {
-        throw new Error('焼き込むコメントがありません');
-      }
-      const res = await runBurnInExport({
-        videoId: vid,
-        comments: snapComments,
-        fontScale: binFontScale,
-        opacity: binOpacity,
-        width: binWidth ?? undefined,
-        fps: binFps,
-        outputDir: binOutputDir ?? undefined,
-        onProgress: (rendered, total, phase) => {
-          burnInPhase = phase;
-          if (phase === 'render') {
-            burnInPercent = total > 0 ? (rendered / total) * 0.97 : 0;
-          } else {
-            burnInPercent = 0.99;
-          }
-        },
-        signal: burnInAbort.signal,
-      });
-      burnInPercent = 1;
-      burnInPhase = null;
-      burnInResultPath = res.outputPath;
-      burnInMessage = `完了: ${res.commentCount} 件を ${res.width}×${res.height} で焼き込みました`;
-    } catch (e) {
-      if (burnInAbort?.signal.aborted) {
-        burnInMessage = 'キャンセルしました';
-      } else {
-        burnInMessage = `焼き込み失敗: ${e}`;
-      }
-    } finally {
-      burnInRunning = false;
-      burnInPhase = null;
-      burnInAbort = null;
-    }
-  }
-
-  function cancelBurnIn() {
-    burnInAbort?.abort();
-  }
-
-  async function revealExport() {
-    if (!burnInResultPath) return;
-    try {
-      const dir = burnInResultPath.replace(/[\\/][^\\/]*$/, '');
-      await shellOpen(dir);
-    } catch (e) {
-      burnInMessage = `フォルダを開けません: ${e}`;
-    }
-  }
+  const burnIn = new BurnInExportController();
 
   onDestroy(() => {
     ngUnsub();
     unsubQueueLoop();
-    burnInAbort?.abort();
+    burnIn.cancel();
   });
 </script>
 
-<svelte:window onmousemove={onMove} onmouseup={stopDrag} />
+<svelte:window onmousemove={panel.move} onmouseup={panel.stop} />
 
 <section class="page" class:classic={isClassicTheme}>
   <div class="head">
-    <a class="back" href={backHref}>{backLabel}</a>
+    <a class="back" href={back.href}>{back.label}</a>
     <h2>{local?.title ?? videoId}</h2>
     {#if local}
       <span class="local-badge">ローカル再生</span>
@@ -665,61 +460,43 @@
           <a class="toolbar-link" href={`/video/${lp.videoId}`}>ニコニコで再生</a>
         </div>
       </div>
-      <div class="player-row" class:dragging>
+      <div class="player-row" class:dragging={panel.dragging}>
         <div class="player-col">
           {#if pipActiveForThis}
-            <div class="pip-placeholder">
-              <div class="pip-thumb">
-                {#if lp.thumbnailUrl}
-                  <img src={lp.thumbnailUrl} alt="" use:thumbFallback={{ videoId: lp.videoId }} />
-                {/if}
-                <div class="pip-overlay">
-                  <div class="pip-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="44" height="44">
-                      <path d="M3 5h18v14H3V5zm2 2v10h14V7H5zm7 4h6v4h-6v-4z" fill="currentColor" />
-                    </svg>
-                  </div>
-                  <div class="pip-text">ミニプレイヤーで再生中</div>
-                  <button type="button" class="pip-resume" onclick={() => miniPlayer.close()}>
-                    ここで再生に戻す
-                  </button>
-                </div>
-              </div>
-            </div>
+            <PipPlaceholder
+              thumbnailUrl={lp.thumbnailUrl}
+              videoId={lp.videoId}
+              text="ミニプレイヤーで再生中"
+            >
+              <button type="button" class="pip-resume" onclick={() => miniPlayer.close()}>
+                ここで再生に戻す
+              </button>
+            </PipPlaceholder>
           {:else if pipActiveForOther}
-            <div class="pip-placeholder">
-              <div class="pip-thumb">
-                {#if lp.thumbnailUrl}
-                  <img src={lp.thumbnailUrl} alt="" use:thumbFallback={{ videoId: lp.videoId }} />
-                {/if}
-                <div class="pip-overlay">
-                  <div class="pip-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="44" height="44">
-                      <path d="M3 5h18v14H3V5zm2 2v10h14V7H5zm7 4h6v4h-6v-4z" fill="currentColor" />
-                    </svg>
-                  </div>
-                  <div class="pip-text">別の動画がミニプレイヤーで再生中</div>
-                  <div class="pip-other-title">{pipOtherTitle}</div>
-                  <div class="pip-actions">
-                    <button
-                      type="button"
-                      class="pip-resume"
-                      onclick={() => miniPlayer.close()}
-                      title="PiP を閉じてこのページの動画を再生"
-                    >
-                      PiP を閉じてここで再生
-                    </button>
-                    <a
-                      class="pip-link"
-                      href={pipExpandHref}
-                      title="ミニプレイヤーで再生中の動画ページへ"
-                    >
-                      PiP の動画を開く
-                    </a>
-                  </div>
-                </div>
+            <PipPlaceholder
+              thumbnailUrl={lp.thumbnailUrl}
+              videoId={lp.videoId}
+              text="別の動画がミニプレイヤーで再生中"
+            >
+              <div class="pip-other-title">{pipOtherTitle}</div>
+              <div class="pip-actions">
+                <button
+                  type="button"
+                  class="pip-resume"
+                  onclick={() => miniPlayer.close()}
+                  title="PiP を閉じてこのページの動画を再生"
+                >
+                  PiP を閉じてここで再生
+                </button>
+                <a
+                  class="pip-link"
+                  href={pipExpandHref}
+                  title="ミニプレイヤーで再生中の動画ページへ"
+                >
+                  PiP の動画を開く
+                </a>
               </div>
-            </div>
+            </PipPlaceholder>
           {:else}
             {#key playerKey}
               <Player
@@ -740,7 +517,7 @@
                 }}
                 onTogglePip={togglePip}
                 pipActive={false}
-                forceAutoplay={shouldForceAutoplay(lp.videoId)}
+                forceAutoplay={shouldForceAutoplay(page.url, lp.videoId)}
                 short={lp.isShort}
               />
             {/key}
@@ -754,9 +531,9 @@
           class="divider"
           role="separator"
           aria-label="コメントパネル幅調整"
-          onmousedown={startDrag}
+          onmousedown={panel.start}
         ></div>
-        <div class="comment-panel" style:width="{panelWidth}px" style:min-width="{panelWidth}px">
+        <div class="comment-panel" style:width="{panel.width}px" style:min-width="{panel.width}px">
           {#if isClassicTheme}
             <div class="side-header">
               <span>{formatNumber(visibleComments.length)} 件</span>
@@ -826,208 +603,27 @@
         {/if}
       </div>
 
-      <div class="snapshot-section">
-        <h3>コメントスナップショット</h3>
-        {#if snapshotMessage}
-          <div class="snap-msg">{snapshotMessage}</div>
-        {/if}
-        {#if snapshots.length === 0}
-          <div class="muted">スナップショットがありません</div>
-        {:else}
-          <table class="snap-table">
-            <thead>
-              <tr>
-                <th>取得日時</th>
-                <th>コメント数</th>
-                <th>ノート</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each snapshots as snap (snap.id)}
-                <tr class:active={activeSnapshotId === snap.id}>
-                  <td>
-                    {formatDate(new Date(snap.takenAt * 1000).toISOString())}
-                    {#if snap.isInitial}<span class="snap-badge">初期</span>{/if}
-                  </td>
-                  <td>{snap.commentCount}</td>
-                  <td class="note-cell">
-                    {#if editingNoteId === snap.id}
-                      <input
-                        type="text"
-                        class="note-input"
-                        bind:value={editingNoteText}
-                        placeholder="ノート…"
-                        onkeydown={(e) => {
-                          if (e.key === 'Enter') saveNote(snap.id);
-                          if (e.key === 'Escape') cancelEditNote();
-                        }}
-                      />
-                      <button type="button" class="snap-btn-small" onclick={() => saveNote(snap.id)}
-                        >保存</button
-                      >
-                      <button type="button" class="snap-btn-small" onclick={cancelEditNote}
-                        >取消</button
-                      >
-                    {:else}
-                      <!-- svelte-ignore a11y_no_static_element_interactions -->
-                      <span class="note-text" ondblclick={() => startEditNote(snap)}
-                        >{snap.note ?? ''}</span
-                      >
-                    {/if}
-                  </td>
-                  <td class="actions-cell">
-                    {#if activeSnapshotId !== snap.id}
-                      <button
-                        type="button"
-                        class="snap-btn"
-                        disabled={snapshotLoading}
-                        onclick={() => switchSnapshot(snap.id)}>切替</button
-                      >
-                    {:else}
-                      <span class="snap-active">使用中</span>
-                    {/if}
-                    <button
-                      type="button"
-                      class="snap-btn-edit"
-                      title="ノート編集"
-                      onclick={() => startEditNote(snap)}
-                      disabled={editingNoteId !== null}>✎</button
-                    >
-                    {#if !snap.isInitial}
-                      <button
-                        type="button"
-                        class="snap-btn-del"
-                        title="削除"
-                        onclick={() => onDeleteSnapshot(snap.id)}>✕</button
-                      >
-                    {/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-        <div class="snap-actions">
-          <button
-            type="button"
-            class="snap-refetch-btn"
-            disabled={snapshotLoading}
-            onclick={() => onRefetch(lp.videoId)}
-          >
-            {snapshotLoading ? '再取得中…' : 'niconico からコメント再取得'}
-          </button>
-        </div>
-
-        <div class="burnin-section">
-          <button
-            type="button"
-            class="burnin-toggle"
-            disabled={activeSnapshotId == null}
-            aria-expanded={burnInOpen}
-            onclick={() => (burnInOpen = !burnInOpen)}
-          >
-            🎬 コメントを焼き込んでエクスポート
-          </button>
-          {#if burnInOpen}
-            <div class="burnin-form">
-              <label class="burnin-opt">
-                <span>フォント倍率</span>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="1.5"
-                  step="0.1"
-                  bind:value={binFontScale}
-                  disabled={burnInRunning}
-                />
-                <span class="burnin-val">{binFontScale.toFixed(1)}×</span>
-              </label>
-              <label class="burnin-opt">
-                <span>不透明度</span>
-                <input
-                  type="range"
-                  min="0.1"
-                  max="1"
-                  step="0.05"
-                  bind:value={binOpacity}
-                  disabled={burnInRunning}
-                />
-                <span class="burnin-val">{Math.round(binOpacity * 100)}%</span>
-              </label>
-              <label class="burnin-opt">
-                <span>解像度</span>
-                <select bind:value={binWidth} disabled={burnInRunning}>
-                  {#each widthPresets as p (p.label)}
-                    <option value={p.value}>{p.label}</option>
-                  {/each}
-                </select>
-                <span class="burnin-val">16:9</span>
-              </label>
-              <label class="burnin-opt">
-                <span>FPS</span>
-                <select bind:value={binFps} disabled={burnInRunning}>
-                  <option value={24}>24</option>
-                  <option value={30}>30</option>
-                  <option value={60}>60</option>
-                </select>
-                <span class="burnin-val">fps</span>
-              </label>
-              <label class="burnin-opt">
-                <span>出力先</span>
-                <button
-                  type="button"
-                  class="burnin-dir-btn"
-                  onclick={pickOutputDir}
-                  disabled={burnInRunning}
-                >
-                  {binOutputDir ?? '既定の exports/ フォルダ'}
-                </button>
-              </label>
-              <div class="burnin-actions">
-                <button
-                  type="button"
-                  class="burnin-go"
-                  disabled={burnInRunning || activeSnapshotId == null}
-                  onclick={() => onBurnIn(lp.videoId)}
-                >
-                  {burnInRunning
-                    ? `${burnInPhase === 'encode' ? '仕上げ中' : '焼き込み中'}… ${Math.round(burnInPercent * 100)}%`
-                    : 'エクスポート開始'}
-                </button>
-                {#if burnInRunning}
-                  <button type="button" class="burnin-cancel" onclick={cancelBurnIn}>
-                    キャンセル
-                  </button>
-                {/if}
-              </div>
-              {#if burnInRunning}
-                <div class="burnin-bar">
-                  <div
-                    class="burnin-bar-fill"
-                    style:width={`${Math.round(burnInPercent * 100)}%`}
-                  ></div>
-                </div>
-              {/if}
-              <p class="burnin-hint muted">
-                niconicomments で本物どおりに描画したコメントを ffmpeg
-                で合成します。映像を再エンコードするため時間がかかります。
-              </p>
-            </div>
-          {/if}
-          {#if burnInMessage}
-            <div class="snap-msg">{burnInMessage}</div>
-          {/if}
-          {#if burnInResultPath}
-            <div class="burnin-result">
-              <code class="burnin-path">{burnInResultPath}</code>
-              <button type="button" class="snap-btn-small" onclick={revealExport}>
-                フォルダを開く
-              </button>
-            </div>
-          {/if}
-        </div>
-      </div>
+      <CommentSnapshots
+        {snapshots}
+        activeId={activeSnapshotId}
+        loading={snapshotLoading}
+        message={snapshotMessage}
+        editingId={editingNoteId}
+        bind:editingText={editingNoteText}
+        onSwitch={switchSnapshot}
+        onStartEdit={startEditNote}
+        onSaveNote={saveNote}
+        onCancelEdit={cancelEditNote}
+        onDelete={onDeleteSnapshot}
+        onRefetch={() => onRefetch(lp.videoId)}
+      >
+        <BurnInExportPanel
+          {burnIn}
+          videoId={lp.videoId}
+          snapshotId={activeSnapshotId}
+          durationSec={lp.durationSec}
+        />
+      </CommentSnapshots>
     </div>
   {/if}
 </section>
@@ -1408,44 +1004,6 @@
     margin-top: 6px;
     display: inline-block;
   }
-  .pip-placeholder {
-    background: var(--theme-bg);
-    border-radius: 8px;
-    overflow: hidden;
-    aspect-ratio: 16 / 9;
-    width: 100%;
-    position: relative;
-  }
-  .pip-thumb {
-    position: relative;
-    width: 100%;
-    height: 100%;
-  }
-  .pip-thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    filter: brightness(0.45) blur(4px);
-  }
-  .pip-overlay {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    color: var(--theme-on-overlay);
-  }
-  .pip-icon {
-    color: var(--theme-on-overlay);
-    opacity: 0.85;
-  }
-  .pip-text {
-    font-size: 14px;
-    font-weight: 600;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
-  }
   .pip-resume {
     margin-top: 4px;
     background: var(--theme-accent);
@@ -1529,292 +1087,5 @@
   :global(body:has(:fullscreen)) .comment-panel,
   :global(body:has(:fullscreen)) .below {
     display: none !important;
-  }
-
-  .snapshot-section {
-    background: var(--theme-surface-2);
-    border: 1px solid var(--theme-border);
-    border-radius: 6px;
-    padding: 12px 14px;
-    min-width: 0;
-  }
-  .page.classic .snapshot-section {
-    border-radius: 3px;
-    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset;
-  }
-  .snapshot-section h3 {
-    margin: 0 0 10px 0;
-    font-size: 14px;
-  }
-  .snap-msg {
-    background: var(--theme-accent-bg);
-    color: var(--theme-accent-soft);
-    border: 1px solid var(--theme-accent-border);
-    padding: 6px 10px;
-    border-radius: 6px;
-    font-size: 12px;
-    margin-bottom: 8px;
-  }
-  .snap-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-  .snap-table th {
-    text-align: left;
-    color: var(--theme-text-muted);
-    font-weight: 500;
-    padding: 4px 8px;
-    border-bottom: 1px solid var(--theme-border);
-    font-size: 11px;
-  }
-  .snap-table td {
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--theme-border);
-    vertical-align: middle;
-  }
-  .snap-table tr:hover {
-    background: var(--theme-surface-hover);
-  }
-  .snap-table tr.active {
-    background: var(--theme-accent-bg);
-  }
-  .snap-badge {
-    background: var(--theme-success-bg);
-    color: var(--theme-success-text);
-    border: 1px solid var(--theme-success-border);
-    padding: 1px 6px;
-    border-radius: 999px;
-    font-size: 10px;
-    margin-left: 6px;
-  }
-  .note-cell {
-    max-width: 200px;
-  }
-  .note-text {
-    color: var(--theme-text-soft);
-    cursor: default;
-    display: inline-block;
-    max-width: 180px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    line-height: 1.4;
-  }
-  .note-text:hover {
-    color: var(--theme-text);
-    text-decoration: underline;
-    text-decoration-style: dotted;
-  }
-  .note-input {
-    width: 120px;
-    padding: 2px 6px;
-    border: 1px solid var(--theme-accent-border);
-    border-radius: 4px;
-    font-size: 12px;
-    background: var(--theme-input-bg);
-    color: var(--theme-text);
-  }
-  .actions-cell {
-    white-space: nowrap;
-    text-align: right;
-  }
-  .snap-btn {
-    background: var(--theme-accent);
-    color: var(--theme-accent-fg);
-    border: none;
-    padding: 3px 10px;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 11px;
-  }
-  .snap-btn:hover:not(:disabled) {
-    background: var(--theme-accent-hover);
-  }
-  .snap-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .snap-active {
-    color: var(--theme-accent-soft);
-    font-size: 11px;
-    font-weight: 600;
-  }
-  .snap-btn-edit {
-    background: transparent;
-    border: 1px solid var(--theme-border-strong);
-    color: var(--theme-text-soft);
-    padding: 3px 6px;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 11px;
-    margin-left: 4px;
-  }
-  .snap-btn-edit:hover:not(:disabled) {
-    background: var(--theme-surface-hover);
-  }
-  .snap-btn-edit:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-  .snap-btn-del {
-    background: transparent;
-    border: 1px solid var(--theme-danger-border);
-    color: var(--theme-danger-text);
-    padding: 3px 6px;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 11px;
-    margin-left: 4px;
-  }
-  .snap-btn-del:hover {
-    background: var(--theme-danger-bg);
-  }
-  .snap-btn-small {
-    background: var(--theme-surface-3);
-    border: 1px solid var(--theme-border);
-    color: var(--theme-text-soft);
-    padding: 2px 6px;
-    border-radius: 3px;
-    cursor: pointer;
-    font-size: 10px;
-    margin-left: 3px;
-  }
-  .snap-btn-small:hover {
-    background: var(--theme-surface-hover);
-  }
-  .snap-actions {
-    margin-top: 10px;
-  }
-  .snap-refetch-btn {
-    background: var(--theme-accent);
-    color: var(--theme-accent-fg);
-    border: none;
-    padding: 6px 16px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 600;
-  }
-  .snap-refetch-btn:hover:not(:disabled) {
-    background: var(--theme-accent-hover);
-  }
-  .snap-refetch-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  .burnin-section {
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid var(--theme-border, rgba(128, 128, 128, 0.25));
-  }
-  .burnin-toggle {
-    background: transparent;
-    color: var(--theme-accent);
-    border: 1px solid var(--theme-accent);
-    padding: 6px 14px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 600;
-  }
-  .burnin-toggle:hover:not(:disabled) {
-    background: var(--theme-accent);
-    color: var(--theme-accent-fg);
-  }
-  .burnin-toggle:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .burnin-form {
-    margin-top: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    max-width: 420px;
-  }
-  .burnin-opt {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-  }
-  .burnin-opt > span:first-child {
-    width: 72px;
-    flex-shrink: 0;
-  }
-  .burnin-opt input[type='range'] {
-    flex: 1;
-  }
-  .burnin-val {
-    width: 44px;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-  .burnin-dir-btn {
-    flex: 1;
-    background: none;
-    border: 1px solid var(--theme-border);
-    color: var(--theme-fg);
-    padding: 3px 8px;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 11px;
-    text-align: left;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .burnin-dir-btn:hover {
-    background: rgba(128, 128, 128, 0.1);
-  }
-  .burnin-dir-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .burnin-go {
-    align-self: flex-start;
-    background: var(--theme-accent);
-    color: var(--theme-accent-fg);
-    border: none;
-    padding: 6px 16px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 600;
-  }
-  .burnin-go:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-  .burnin-bar {
-    height: 6px;
-    border-radius: 3px;
-    background: rgba(128, 128, 128, 0.3);
-    overflow: hidden;
-  }
-  .burnin-bar-fill {
-    height: 100%;
-    background: var(--theme-accent);
-    transition: width 0.2s linear;
-  }
-  .burnin-hint {
-    font-size: 11px;
-    margin: 2px 0 0;
-  }
-  .burnin-result {
-    margin-top: 8px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .burnin-path {
-    font-size: 11px;
-    word-break: break-all;
-    background: rgba(128, 128, 128, 0.15);
-    padding: 2px 6px;
-    border-radius: 4px;
   }
 </style>
