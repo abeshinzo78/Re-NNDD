@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { searchShortRanking } from '$lib/api';
   import { GENRE_KEY_BY_NAME, type RankingItem } from '$lib/nicoran';
   import {
@@ -16,7 +16,7 @@
     type RankingTerm,
     type ShortSortKey,
   } from '$lib/ranking/options';
-  import { RankingTagLoader } from '$lib/ranking/tagLoader.svelte';
+  import { VideoInfoLoader } from '$lib/videoInfoLoader.svelte';
   import { fetchRankingPage } from '$lib/rankingFetch';
   import { formatNumber, formatDate, formatDuration, videoUrl } from '$lib/format';
   import { quickDownload } from '$lib/quickDownload';
@@ -28,8 +28,8 @@
     type NgRule,
     type NgTagKind,
     type NgTargetType,
-    type RankingTagInfo,
   } from '$lib/stores/ngRules';
+  import type { VideoInfo } from '$lib/videoInfo';
   import { thumbFallback } from '$lib/thumbnail';
   import RankingNgPanel from '$lib/RankingNgPanel.svelte';
   import VideoActionMenu from '$lib/VideoActionMenu.svelte';
@@ -52,21 +52,24 @@
   let showNgPanel = $state(false);
   let rankingRuleCount = $state(0);
 
-  const tagLoader = new RankingTagLoader();
+  const infoLoader = new VideoInfoLoader();
 
-  let needsTags = $derived(
-    ngRules.some((r) => r.enabled && r.scopeRanking && r.targetType === 'tag'),
+  let needsInfo = $derived(
+    ngRules.some(
+      (r) => r.enabled && r.scopeRanking && (r.targetType === 'tag' || r.targetType === 'category'),
+    ),
   );
 
-  let displayed = $derived(applyNgFilter(items, ngRules, tagLoader.tags));
+  let displayed = $derived(applyNgFilter(items, ngRules, infoLoader.info));
   let blockedCount = $derived(items.length - displayed.length);
 
   function applyNgFilter(
     rankingItems: RankingItem[],
     rules: NgRule[],
-    tags: ReadonlyMap<string, RankingTagInfo[] | undefined>,
+    infos: ReadonlyMap<string, VideoInfo | undefined>,
   ): RankingItem[] {
     return rankingItems.filter((item) => {
+      const info = infos.get(item.id);
       const r = isRankingItemBlocked(
         rules,
         {
@@ -74,7 +77,8 @@
           title: item.title,
           owner: item.owner ?? null,
         },
-        tags.get(item.id),
+        info?.tags,
+        info?.genre,
       );
       return !r.blocked;
     });
@@ -87,17 +91,17 @@
 
     return () => {
       ngUnsub?.();
-      tagLoader.dispose();
+      infoLoader.dispose();
     };
   });
 
   $effect(() => {
-    const _ = needsTags;
+    const _ = needsInfo;
     const ids = items.map((i) => i.id);
     if (_ && ids.length > 0) {
-      void tagLoader.load(ids);
-    } else if (!_ && tagLoader.fetching) {
-      tagLoader.cancel();
+      untrack(() => void infoLoader.load(ids));
+    } else if (!_ && untrack(() => infoLoader.fetching)) {
+      infoLoader.cancel();
     }
   });
 
@@ -285,9 +289,9 @@
     <div class="error" role="alert">エラー: {error}</div>
   {/if}
 
-  {#if tagLoader.fetching}
+  {#if infoLoader.fetching}
     <div class="tag-progress">
-      タグ取得中… {tagLoader.done} / {tagLoader.total}
+      タグ・ジャンルを取得中… {infoLoader.done} / {infoLoader.total}
     </div>
   {/if}
 

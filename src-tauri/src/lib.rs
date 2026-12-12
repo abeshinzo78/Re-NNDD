@@ -141,6 +141,8 @@ pub fn run() {
             commands::ranking::fetch_ranking_html,
             commands::ranking::search_short_ranking,
             commands::video_info::fetch_video_tags,
+            commands::video_info::fetch_watch_html,
+            commands::video_info::fetch_video_info,
             commands::video_info::fetch_related_videos,
             commands::video_info::resolve_thumbnail_url,
             commands::watch::fetch_storyboard,

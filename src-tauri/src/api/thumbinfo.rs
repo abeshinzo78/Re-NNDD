@@ -58,6 +58,13 @@ static_regex!(
 static_regex!(error_code_regex, r"<error>\s*<code>\s*([A-Z_]+)\s*</code>");
 static_regex!(tags_block_regex, r#"(?s)<tags\b([^>]*)>(.*?)</tags>"#);
 static_regex!(tag_regex, r#"(?s)<tag\b([^>]*)>(.*?)</tag>"#);
+static_regex!(genre_regex, r"<genre>([^<]*)</genre>");
+
+pub fn parse_thumbinfo_genre(xml: &str) -> Option<String> {
+    let raw = genre_regex().captures(xml)?.get(1)?.as_str();
+    let genre = html_unescape(raw).trim().to_string();
+    (!genre.is_empty() && genre != "未設定").then_some(genre)
+}
 
 pub fn parse_thumbinfo_tags(xml: &str) -> Option<Vec<ThumbTag>> {
     let status = status_regex().captures(xml)?.get(1)?.as_str();
@@ -192,6 +199,29 @@ mod tests {
 <nicovideo_thumb_response status="fail"><error><code>NOT_FOUND</code></error></nicovideo_thumb_response>"#;
         assert_eq!(parse_thumbinfo_tags(xml), None);
         assert_eq!(parse_thumbinfo_tags("<html></html>"), None);
+    }
+
+    #[test]
+    fn reads_the_genre_and_treats_unset_as_none() {
+        let with = |genre: &str| {
+            format!(
+                r#"<nicovideo_thumb_response status="ok"><thumb><genre>{genre}</genre></thumb></nicovideo_thumb_response>"#
+            )
+        };
+        assert_eq!(
+            parse_thumbinfo_genre(&with("ゲーム")).as_deref(),
+            Some("ゲーム")
+        );
+        assert_eq!(
+            parse_thumbinfo_genre(&with("音楽・サウンド")).as_deref(),
+            Some("音楽・サウンド")
+        );
+        assert_eq!(parse_thumbinfo_genre(&with("未設定")), None);
+        assert_eq!(parse_thumbinfo_genre(&with(" ")), None);
+        assert_eq!(
+            parse_thumbinfo_genre("<nicovideo_thumb_response status=\"ok\"/>"),
+            None
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::error::ApiError;
-use crate::util::html::html_unescape;
+use crate::util::html::{decode_html_entities, html_unescape};
 use crate::util::json::{bool_at, json_value_as_i64, json_value_as_id_string, non_empty_str};
 use crate::util::static_regex;
 
@@ -23,17 +23,62 @@ pub fn server_response_meta(html: &str) -> Option<&str> {
         .map(|m| m.as_str())
 }
 
+static_regex!(
+    meta_name_first_regex,
+    r#"(?i)<meta\s+name=["']server-response["']\s+content=(?:"([^"]*)"|'([^']*)')"#
+);
+static_regex!(
+    meta_content_first_regex,
+    r#"(?i)<meta\s+content=(?:"([^"]*)"|'([^']*)')\s+name=["']server-response["']"#
+);
+
+fn server_response_candidates(html: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push = |json: String| {
+        if !json.is_empty() && !candidates.contains(&json) {
+            candidates.push(json);
+        }
+    };
+    for re in [meta_name_first_regex(), meta_content_first_regex()] {
+        if let Some(raw) = re
+            .captures(html)
+            .and_then(|c| c.get(1).or_else(|| c.get(2)))
+        {
+            push(decode_html_entities(raw.as_str()));
+        }
+    }
+    if let Some(raw) = server_response_meta(html) {
+        push(html_unescape(raw));
+    }
+    candidates
+}
+
+pub fn server_response_value(html: &str) -> Option<Value> {
+    server_response_candidates(html)
+        .iter()
+        .find_map(|json| serde_json::from_str(json).ok())
+}
+
 pub fn parse_watch_html(html: &str) -> Result<WatchPageData, ApiError> {
-    let raw = server_response_meta(html).ok_or_else(|| {
-        ApiError::ResponseShape("watch page missing <meta name=\"server-response\">".into())
-    })?;
-    let decoded = html_unescape(raw);
-    let value: Value = serde_json::from_str(&decoded)
-        .map_err(|e| ApiError::ResponseShape(format!("server-response JSON parse failed: {e}")))?;
+    let mut last_error =
+        ApiError::ResponseShape("watch page missing <meta name=\"server-response\">".into());
+    for json in server_response_candidates(html) {
+        let parsed = serde_json::from_str::<Value>(&json)
+            .map_err(|e| ApiError::ResponseShape(format!("server-response JSON parse failed: {e}")))
+            .and_then(|value| project_server_response(&value));
+        match parsed {
+            Ok(data) => return Ok(data),
+            Err(e) => last_error = e,
+        }
+    }
+    Err(last_error)
+}
+
+fn project_server_response(value: &Value) -> Result<WatchPageData, ApiError> {
     if let Some(v4) = value.pointer("/data/response/$watchV4/data") {
         return project_watch_v4(v4);
     }
-    project_watch_data(&value)
+    project_watch_data(value)
 }
 
 fn parse_json_body(bytes: &[u8], label: &str) -> Result<Value, ApiError> {
@@ -470,6 +515,54 @@ mod tests {
         build_fixture, LAZY_CHANNEL, LAZY_USER_SERIES, V4_API_CHANNEL, V4_API_SERIES, V4_PAGE_SM9,
     };
     use crate::api::video::quality_candidates;
+
+    fn embed_server_response(json: &Value, content_first: bool, single_quote: bool) -> String {
+        let escaped = json
+            .to_string()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let (quote, escaped) = if single_quote {
+            ('\'', escaped.replace('\'', "&#39;"))
+        } else {
+            ('"', escaped.replace('"', "&quot;"))
+        };
+        let meta = if content_first {
+            format!(r#"<meta content={quote}{escaped}{quote} name="server-response">"#)
+        } else {
+            format!(r#"<meta name="server-response" content={quote}{escaped}{quote}>"#)
+        };
+        format!("<!DOCTYPE html><html><head>{meta}</head><body></body></html>")
+    }
+
+    #[test]
+    fn watch_html_is_read_regardless_of_attribute_order_and_quotes() {
+        let json = server_response_value(V4_PAGE_SM9).expect("fixture has server-response");
+        for content_first in [false, true] {
+            for single_quote in [false, true] {
+                let html = embed_server_response(&json, content_first, single_quote);
+                let data = parse_watch_html(&html).expect("parse");
+                assert_eq!(data.video.id, "sm9", "{content_first} {single_quote}");
+                assert_eq!(data.video.tags.len(), 11);
+            }
+        }
+    }
+
+    #[test]
+    fn watch_html_decodes_each_entity_once() {
+        let mut json = server_response_value(V4_PAGE_SM9).expect("fixture has server-response");
+        json["data"]["response"]["$watchV4"]["data"]["video"]["title"] =
+            Value::String("&#65; & <b> 'q' \"dq\"".into());
+        let data = parse_watch_html(&embed_server_response(&json, false, false)).expect("parse");
+        assert_eq!(data.video.title, "&#65; & <b> 'q' \"dq\"");
+    }
+
+    #[test]
+    fn watch_html_without_server_response_is_rejected() {
+        assert!(server_response_value("<html></html>").is_none());
+        let err = parse_watch_html("<html><head></head></html>").unwrap_err();
+        assert!(matches!(err, ApiError::ResponseShape(_)), "{err:?}");
+    }
 
     #[test]
     fn parses_watch_html_fixture() {

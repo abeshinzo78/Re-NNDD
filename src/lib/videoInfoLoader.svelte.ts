@@ -1,25 +1,21 @@
 import { SvelteMap } from 'svelte/reactivity';
-import { fetchTagsBulk, getCachedTags } from '$lib/rankingTags';
-import type { RankingTagInfo } from '$lib/stores/ngRules';
+import { fetchInfoBulk, getCachedInfo, type VideoInfo } from '$lib/videoInfo';
 
-/** タグ NG を判定するために、ランキング項目のタグを取得しておく */
-export class RankingTagLoader {
-  /** 動画 ID → タグ。取得待ちの間は undefined */
-  readonly tags: SvelteMap<string, RankingTagInfo[] | undefined> = new SvelteMap();
+export class VideoInfoLoader {
+  readonly info: SvelteMap<string, VideoInfo | undefined> = new SvelteMap();
   fetching = $state(false);
   done = $state(0);
   total = $state(0);
   #abort: AbortController | null = null;
 
-  /** キャッシュに無いタグをまとめて取得する。前回の取得は中断する */
   async load(ids: string[]) {
     let needsFetch = false;
     for (const id of ids) {
-      const cached = getCachedTags(id);
+      const cached = getCachedInfo(id);
       if (cached) {
-        this.tags.set(id, cached);
+        this.info.set(id, cached);
       } else {
-        if (!this.tags.has(id)) this.tags.set(id, undefined);
+        if (!this.info.has(id)) this.info.set(id, undefined);
         needsFetch = true;
       }
     }
@@ -32,7 +28,7 @@ export class RankingTagLoader {
     this.done = 0;
     this.total = ids.length;
     try {
-      const result = await fetchTagsBulk(ids, {
+      const result = await fetchInfoBulk(ids, {
         concurrency: 8,
         signal: ctrl.signal,
         onProgress: (done, total) => {
@@ -42,7 +38,7 @@ export class RankingTagLoader {
         },
       });
       if (ctrl.signal.aborted) return;
-      for (const [id, tags] of result) this.tags.set(id, tags);
+      for (const [id, info] of result) this.info.set(id, info);
     } finally {
       if (this.#abort === ctrl) {
         this.#abort = null;
@@ -51,14 +47,12 @@ export class RankingTagLoader {
     }
   }
 
-  /** 取得中なら中断して進捗表示を消す */
   cancel() {
     this.#abort?.abort();
     this.#abort = null;
     this.fetching = false;
   }
 
-  /** ページ離脱時: 取得中なら中断する */
   dispose() {
     this.#abort?.abort();
   }

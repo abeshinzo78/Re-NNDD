@@ -324,6 +324,7 @@ export function isRankingItemBlocked(
   rules: NgRule[],
   item: RankingItemLike,
   tags?: ReadonlyArray<RankingTagInfo>,
+  genre?: string | null,
 ): { blocked: boolean; ruleId?: string } {
   for (const r of rules) {
     if (!r.enabled || !r.scopeRanking) continue;
@@ -360,6 +361,9 @@ export function isRankingItemBlocked(
         }
         break;
       }
+      case 'category':
+        if (genre && match(genre)) return { blocked: true, ruleId: r.id };
+        break;
       default:
         break;
     }

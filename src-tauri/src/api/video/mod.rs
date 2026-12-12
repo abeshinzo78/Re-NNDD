@@ -18,7 +18,7 @@ pub use model::{
 };
 pub use parse::{
     normalize_owner_id, parse_watch_html, parse_watch_lazy_response, parse_watch_v4_response,
-    server_response_meta,
+    server_response_meta, server_response_value,
 };
 pub use quality::quality_candidates;
 

@@ -12,6 +12,7 @@ export const SEARCH_RESULT_FIELDS: SearchField[] = [
   'thumbnailUrl',
   'startTime',
   'tags',
+  'genre',
   'userId',
   'channelId',
 ];

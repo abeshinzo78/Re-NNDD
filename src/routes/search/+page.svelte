@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { page } from '$app/state';
   import { fetchSearchSuggestions, searchVideosOnline } from '$lib/api';
@@ -20,6 +20,8 @@
     subscribeNgRules,
     type NgRule,
   } from '$lib/stores/ngRules';
+  import { withVideoInfo } from '$lib/videoInfo';
+  import { VideoInfoLoader } from '$lib/videoInfoLoader.svelte';
 
   let query = $state('');
   let targets = $state(new SvelteSet(['title']) as SvelteSet<SearchTarget>);
@@ -36,9 +38,27 @@
   let ngRules = $state<NgRule[]>([]);
   let ngUnsub: (() => void) | null = null;
 
-  let displayed = $derived(
-    response ? { ...response, data: filterSearchHits(ngRules, response.data) } : null,
+  const infoLoader = new VideoInfoLoader();
+
+  let hits = $derived(
+    (response?.data ?? []).map((hit) =>
+      hit.contentId ? withVideoInfo(hit, infoLoader.info.get(hit.contentId)) : hit,
+    ),
   );
+  let displayed = $derived(
+    response ? { ...response, data: filterSearchHits(ngRules, hits) } : null,
+  );
+
+  $effect(() => {
+    const ids = (response?.data ?? [])
+      .filter((hit) => hit.contentId && hit.tags == null)
+      .map((hit) => hit.contentId as string);
+    if (ids.length > 0) {
+      untrack(() => void infoLoader.load(ids));
+    } else if (untrack(() => infoLoader.fetching)) {
+      infoLoader.cancel();
+    }
+  });
   let blockedCount = $derived(
     response && displayed ? response.data.length - displayed.data.length : 0,
   );
@@ -82,7 +102,10 @@
     }
   });
 
-  onDestroy(() => ngUnsub?.());
+  onDestroy(() => {
+    ngUnsub?.();
+    infoLoader.dispose();
+  });
 
   const SUGGEST_DELAY_MS = 250;
   let suggestEnabled = $derived(getBool('search.suggest_enabled'));
@@ -271,6 +294,12 @@
     <div class="error" role="alert">エラー: {error}</div>
   {/if}
 
+  {#if infoLoader.fetching}
+    <div class="tag-progress">
+      タグ・ジャンルを取得中… {infoLoader.done} / {infoLoader.total}
+    </div>
+  {/if}
+
   {#if displayed}
     <div class="meta">
       <span>「{lastQuery}」</span>
@@ -301,6 +330,15 @@
 <style>
   h2 {
     margin-top: 0;
+  }
+  .tag-progress {
+    background: var(--theme-accent-bg, rgba(99, 102, 241, 0.18));
+    border: 1px solid var(--theme-accent-soft, rgba(99, 102, 241, 0.4));
+    color: var(--theme-accent-soft, #a5b4fc);
+    padding: 6px 10px;
+    border-radius: 6px;
+    margin: 8px 0;
+    font-size: 12px;
   }
   .muted {
     color: var(--theme-text-muted);

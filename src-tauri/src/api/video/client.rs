@@ -111,23 +111,15 @@ impl NiconicoWatchClient {
 
     pub async fn fetch_watch_data(&self, video_id: &str) -> Result<WatchPageData, ApiError> {
         ensure_valid_video_id(video_id)?;
-        match self.fetch_watch_v4(video_id).await {
+        match self.fetch_watch_page(video_id).await {
             Ok(data) => Ok(data),
-            Err(refused @ ApiError::WatchRefused { .. }) => Err(refused),
-            Err(primary) => {
-                tracing::warn!(
+            Err(page_error) => {
+                tracing::debug!(
                     video_id,
-                    error = %primary,
-                    "watch v4 API failed; falling back to the watch page"
+                    error = %page_error,
+                    "watch page unavailable; falling back to the watch v4 API"
                 );
-                match self.fetch_watch_page(video_id).await {
-                    Ok(data) => Ok(data),
-                    Err(refused @ ApiError::WatchRefused { .. }) => Err(refused),
-                    Err(fallback) => {
-                        tracing::warn!(video_id, error = %fallback, "watch page fallback failed too");
-                        Err(primary)
-                    }
-                }
+                self.fetch_watch_v4(video_id).await
             }
         }
     }
@@ -544,7 +536,14 @@ impl WatchApi for NiconicoWatchClient {
             });
         }
 
-        parse_watch_html(&body)
+        let data = parse_watch_html(&body)?;
+        if data.is_guest && self.session.is_set() {
+            tracing::warn!(
+                video_id,
+                "watch page answered as a guest although a user_session is set; the session may have expired"
+            );
+        }
+        Ok(data)
     }
 }
 
@@ -671,46 +670,79 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn falls_back_to_the_watch_page_when_v4_is_rejected() {
+    async fn reads_the_watch_page_before_the_v4_api() {
         let mut server = mockito::Server::new_async().await;
-        let v4 = server
-            .mock("POST", "/v4/watch/sm9")
-            .with_status(400)
-            .with_body(r#"{"meta":{"status":400,"errorCode":"INVALID_PARAMETER"}}"#)
-            .create_async()
-            .await;
         let page = server
             .mock("GET", "/watch/sm9")
+            .match_header("accept", "text/html,application/xhtml+xml")
             .with_status(200)
             .with_body(V4_PAGE_SM9)
             .create_async()
             .await;
+        let v4 = server
+            .mock("POST", "/v4/watch/sm9")
+            .expect(0)
+            .create_async()
+            .await;
 
         let client = client_for(&server, Arc::new(SessionStore::empty()));
-        let data = client.fetch_watch_data("sm9").await.expect("fallback");
-        v4.assert_async().await;
+        let data = client.fetch_watch_data("sm9").await.expect("watch page");
         page.assert_async().await;
+        v4.assert_async().await;
         assert_eq!(data.video.id, "sm9");
+        assert_eq!(data.video.tags.len(), 11);
     }
 
     #[tokio::test]
-    async fn refusals_do_not_fall_back() {
+    async fn falls_back_to_v4_when_the_watch_page_fails() {
+        for (status, body) in [
+            (503, "busy"),
+            (200, "<html><body>maintenance</body></html>"),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let page = server
+                .mock("GET", "/watch/sm41984256")
+                .with_status(status)
+                .with_body(body)
+                .create_async()
+                .await;
+            let v4 = server
+                .mock("POST", "/v4/watch/sm41984256")
+                .with_status(200)
+                .with_body(V4_API_SERIES)
+                .create_async()
+                .await;
+
+            let client = client_for(&server, Arc::new(SessionStore::empty()));
+            let data = client
+                .fetch_watch_data("sm41984256")
+                .await
+                .expect("v4 fallback");
+            page.assert_async().await;
+            v4.assert_async().await;
+            assert_eq!(data.video.id, "sm41984256");
+        }
+    }
+
+    #[tokio::test]
+    async fn refusals_come_from_the_v4_api_after_the_watch_page_fails() {
         let mut server = mockito::Server::new_async().await;
-        let _v4 = server
+        let page = server
+            .mock("GET", "/watch/sm1")
+            .with_status(403)
+            .create_async()
+            .await;
+        let v4 = server
             .mock("POST", "/v4/watch/sm1")
             .with_status(403)
             .with_body(V4_DELETED)
-            .create_async()
-            .await;
-        let page = server
-            .mock("GET", "/watch/sm1")
-            .expect(0)
             .create_async()
             .await;
 
         let client = client_for(&server, Arc::new(SessionStore::empty()));
         let err = client.fetch_watch_data("sm1").await.unwrap_err();
         page.assert_async().await;
+        v4.assert_async().await;
         assert!(matches!(err, ApiError::WatchRefused { .. }), "{err:?}");
     }
 

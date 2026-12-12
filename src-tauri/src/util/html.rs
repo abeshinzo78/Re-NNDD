@@ -1,6 +1,35 @@
 use crate::util::static_regex;
 
 static_regex!(numeric_reference_regex, r"&#(x?[0-9a-fA-F]+);");
+static_regex!(
+    entity_reference_regex,
+    r"&(#[xX][0-9a-fA-F]+|#[0-9]+|[A-Za-z][A-Za-z0-9]*);"
+);
+
+pub fn decode_html_entities(s: &str) -> String {
+    entity_reference_regex()
+        .replace_all(s, |caps: &regex::Captures<'_>| {
+            let body = &caps[1];
+            let decoded = match body.strip_prefix('#') {
+                Some(number) => decode_numeric_reference(number),
+                None => named_reference(body),
+            };
+            decoded.map_or_else(|| caps[0].to_string(), String::from)
+        })
+        .into_owned()
+}
+
+fn named_reference(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some('\u{a0}'),
+        _ => None,
+    }
+}
 
 pub fn html_unescape(s: &str) -> String {
     let intermediate = s
@@ -52,6 +81,20 @@ mod tests {
         );
         assert_eq!(html_unescape("&#12354;&#x3042;"), "ああ");
         assert_eq!(html_unescape("&amp;#65;"), "A");
+    }
+
+    #[test]
+    fn decode_html_entities_decodes_each_reference_once() {
+        assert_eq!(
+            decode_html_entities("&quot;a&quot; &amp; &lt;b&gt; &#39;c&apos;"),
+            "\"a\" & <b> 'c'"
+        );
+        assert_eq!(decode_html_entities("&#12354;&#x3042;&#X3042;"), "あああ");
+        assert_eq!(decode_html_entities("&amp;#65; &amp;quot;"), "&#65; &quot;");
+        assert_eq!(
+            decode_html_entities("&unknown; &#xD800; a&b"),
+            "&unknown; &#xD800; a&b"
+        );
     }
 
     #[test]
