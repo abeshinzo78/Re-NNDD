@@ -2,6 +2,7 @@
   import { tick, onMount, onDestroy } from 'svelte';
   import { formatDuration } from '$lib/format';
   import { addNgRule } from '$lib/stores/ngRules';
+  import { createFlash } from '$lib/flash.svelte';
   import type { PlayerComment } from './types';
 
   type Props = {
@@ -17,8 +18,7 @@
 
   let menuFor = $state<string | null>(null);
   let menuPos = $state<{ x: number; y: number }>({ x: 0, y: 0 });
-  let toast = $state<string | null>(null);
-  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  const toast = createFlash<string>(1800);
   let menuEl: HTMLDivElement | null = $state(null);
 
   let sorted = $derived([...comments].sort((a, b) => a.vposMs - b.vposMs));
@@ -57,9 +57,7 @@
   });
 
   function showToast(msg: string) {
-    toast = msg;
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast = null), 1800);
+    toast.show(msg);
   }
 
   function openMenu(c: PlayerComment, e: MouseEvent) {
@@ -128,7 +126,7 @@
   onMount(() => document.addEventListener('mousedown', onDocClick));
   onDestroy(() => {
     document.removeEventListener('mousedown', onDocClick);
-    if (toastTimer) clearTimeout(toastTimer);
+    toast.dispose();
   });
 
   let activeComment = $derived(menuFor ? (sorted.find((c) => c.id === menuFor) ?? null) : null);
@@ -196,8 +194,8 @@
   </div>
 {/if}
 
-{#if toast}
-  <div class="toast" role="status">{toast}</div>
+{#if toast.value}
+  <div class="toast" role="status">{toast.value}</div>
 {/if}
 
 <style>

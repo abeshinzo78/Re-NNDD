@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -9,7 +9,6 @@ use crate::library::schema::run_migrations;
 
 pub struct LibraryHandle {
     conn: Mutex<Connection>,
-    db_path: PathBuf,
 }
 
 impl LibraryHandle {
@@ -22,7 +21,6 @@ impl LibraryHandle {
         run_migrations(&mut conn)?;
         Ok(Arc::new(Self {
             conn: Mutex::new(conn),
-            db_path: path.to_path_buf(),
         }))
     }
 
@@ -32,7 +30,6 @@ impl LibraryHandle {
         run_migrations(&mut conn)?;
         Ok(Arc::new(Self {
             conn: Mutex::new(conn),
-            db_path: PathBuf::from(":memory:"),
         }))
     }
 
@@ -42,9 +39,5 @@ impl LibraryHandle {
 
     pub fn blocking_lock(&self) -> tokio::sync::MutexGuard<'_, Connection> {
         self.conn.blocking_lock()
-    }
-
-    pub fn db_path(&self) -> &Path {
-        &self.db_path
     }
 }

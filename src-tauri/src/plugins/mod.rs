@@ -5,10 +5,8 @@ pub mod manifest;
 pub mod registry;
 pub mod runtime;
 
-pub use dispatcher::{dispatch, DispatchError};
-pub use installer::{install_from_zip_path, uninstall, InstallError, InstallResult};
-pub use manifest::{PluginManifest, ALLOWED_PERMISSIONS};
-pub use runtime::{bootstrap_blocking, PluginEntry, PluginRuntime};
+pub use dispatcher::DispatchError;
+pub use runtime::bootstrap_blocking;
 
 pub fn emit_event(app: &tauri::AppHandle, name: &str, payload: serde_json::Value) {
     use tauri::Emitter;

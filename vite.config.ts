@@ -27,7 +27,11 @@ export default defineConfig(async () => ({
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.{test,spec}.{ts,js}', 'tests/svelte/**/*.{test,spec}.{ts,js}'],
+    include: [
+      'src/**/*.{test,spec}.{ts,js}',
+      'tests/svelte/**/*.{test,spec}.{ts,js}',
+      'scripts/fetch-binaries/**/*.test.mjs',
+    ],
     passWithNoTests: true,
     execArgv: testExecArgv,
   },

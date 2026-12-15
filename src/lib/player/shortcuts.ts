@@ -15,10 +15,18 @@ export type PlayerActions = {
 };
 
 export function bindShortcuts(target: HTMLElement | Window, a: PlayerActions): () => void {
+  // プレイヤーのシークバー・音量スライダーにフォーカスが残っていてもショートカットを
+  // 効かせる (触った後に Space / F が効かなくならないように)。ほかの入力欄
+  // (チェックボックスや焼き込みパネルのスライダーなど) は自分のキー操作を優先する。
   function isTextField(el: EventTarget | null): boolean {
     if (!(el instanceof HTMLElement)) return false;
     const tag = el.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+    if (tag === 'INPUT') {
+      const isPlayerSlider =
+        (el as HTMLInputElement).type === 'range' && el.closest('[data-player-controls]') != null;
+      return !isPlayerSlider;
+    }
+    return tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
   }
 
   function onKey(event: KeyboardEvent) {

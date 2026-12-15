@@ -9,19 +9,48 @@ pub const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
 pub const FRONTEND_ID: &str = "6";
 pub const FRONTEND_VERSION: &str = "0";
 pub const NICOVIDEO_ORIGIN: &str = "https://www.nicovideo.jp";
+pub const NICOVIDEO_REFERER: &str = "https://www.nicovideo.jp/";
 pub const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
+pub const DOMAND_FETCH_HEADERS: &[(&str, &str)] = &[
+    ("Accept", "*/*"),
+    ("Accept-Language", "ja,en-US;q=0.9,en;q=0.8"),
+    ("sec-fetch-mode", "cors"),
+    ("sec-fetch-site", "same-site"),
+    ("sec-fetch-dest", "empty"),
+    (
+        "sec-ch-ua",
+        "\"Chromium\";v=\"130\", \"Not?A_Brand\";v=\"99\"",
+    ),
+    ("sec-ch-ua-mobile", "?0"),
+    ("sec-ch-ua-platform", "\"Linux\""),
+];
+
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().user_agent(BROWSER_UA)
+}
+
+pub fn build_plain_http() -> Result<reqwest::Client, ApiError> {
+    Ok(client_builder().build()?)
+}
+
+pub fn build_http_with_timeouts(
+    connect_timeout: Duration,
+    request_timeout: Duration,
+) -> Result<reqwest::Client, ApiError> {
+    Ok(client_builder()
+        .gzip(true)
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        .build()?)
+}
 
 pub fn build_http() -> Result<reqwest::Client, ApiError> {
-    Ok(reqwest::Client::builder()
-        .user_agent(BROWSER_UA)
-        .gzip(true)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()?)
+    build_http_with_timeouts(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
 }
 
 pub fn trim_base(base: &str) -> String {
@@ -32,8 +61,49 @@ pub fn with_frontend_headers(request: reqwest::RequestBuilder) -> reqwest::Reque
     request
         .header("X-Frontend-Id", FRONTEND_ID)
         .header("X-Frontend-Version", FRONTEND_VERSION)
-        .header(header::REFERER, format!("{NICOVIDEO_ORIGIN}/"))
+        .header(header::REFERER, NICOVIDEO_REFERER)
         .header(header::ACCEPT, "application/json")
+}
+
+pub fn with_watch_api_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    request
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(header::REFERER, NICOVIDEO_REFERER)
+        .header("X-Frontend-Id", FRONTEND_ID)
+        .header("X-Frontend-Version", FRONTEND_VERSION)
+        .header("X-Request-With", NICOVIDEO_ORIGIN)
+        .header("X-Niconico-Language", "ja-jp")
+}
+
+pub fn with_access_rights_headers(
+    request: reqwest::RequestBuilder,
+    access_right_key: &str,
+) -> reqwest::RequestBuilder {
+    request
+        .header(header::ACCEPT, "application/json;charset=utf-8")
+        .header("X-Access-Right-Key", access_right_key)
+        .header("X-Frontend-Id", FRONTEND_ID)
+        .header("X-Frontend-Version", FRONTEND_VERSION)
+        .header("X-Request-With", "nicovideo")
+        .header("X-Niconico-Language", "ja-jp")
+}
+
+pub fn with_cookie(
+    request: reqwest::RequestBuilder,
+    cookie: Option<impl AsRef<str>>,
+) -> reqwest::RequestBuilder {
+    match cookie {
+        Some(cookie) => request.header(header::COOKIE, cookie.as_ref()),
+        None => request,
+    }
+}
+
+pub fn body_preview(body: &[u8], max_chars: usize) -> String {
+    String::from_utf8_lossy(body)
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 pub fn error_code(body: &[u8]) -> Option<String> {
@@ -48,10 +118,7 @@ pub fn status_error(label: &str, status: StatusCode, body: &[u8]) -> ApiError {
     if status == StatusCode::TOO_MANY_REQUESTS {
         return ApiError::RateLimited;
     }
-    let detail = match error_code(body) {
-        Some(code) => code,
-        None => String::from_utf8_lossy(body).chars().take(200).collect(),
-    };
+    let detail = error_code(body).unwrap_or_else(|| body_preview(body, 200));
     ApiError::ServerError {
         status: status.as_u16(),
         message: format!("{label} returned {status}: {detail}"),

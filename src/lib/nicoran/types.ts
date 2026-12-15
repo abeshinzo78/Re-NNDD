@@ -167,12 +167,3 @@ export const ServerResponseSchema: z.ZodType<ServerResponse> = z
       .passthrough(),
   })
   .passthrough() as z.ZodType<ServerResponse>;
-
-export const FeaturedKeyEntrySchema = z
-  .object({
-    featuredKey: z.string(),
-    label: z.string(),
-  })
-  .passthrough();
-
-export type FeaturedKeyEntry = z.infer<typeof FeaturedKeyEntrySchema>;

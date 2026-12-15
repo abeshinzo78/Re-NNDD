@@ -32,3 +32,10 @@ export function videoUrl(contentId: string | undefined): string | undefined {
   if (!contentId) return undefined;
   return `https://www.nicovideo.jp/watch/${contentId}`;
 }
+
+export function formatBytes(b: number): string {
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / 1024 / 1024).toFixed(1)} MB`;
+  return `${(b / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}

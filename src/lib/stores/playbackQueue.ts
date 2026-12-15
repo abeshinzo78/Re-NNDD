@@ -78,22 +78,6 @@ export function setQueueIndexByVideoId(videoId: string): PlaybackQueue | null {
   return q;
 }
 
-export function currentItem(q: PlaybackQueue | null = getQueue()): PlaybackQueueItem | null {
-  if (!q) return null;
-  return q.items[q.index] ?? null;
-}
-
-export function nextItem(q: PlaybackQueue | null = getQueue()): PlaybackQueueItem | null {
-  if (!q) return null;
-  return q.items[q.index + 1] ?? null;
-}
-
-export function prevItem(q: PlaybackQueue | null = getQueue()): PlaybackQueueItem | null {
-  if (!q) return null;
-  if (q.index <= 0) return null;
-  return q.items[q.index - 1] ?? null;
-}
-
 export function advanceQueue(): PlaybackQueueItem | null {
   const q = getQueue();
   if (!q) return null;

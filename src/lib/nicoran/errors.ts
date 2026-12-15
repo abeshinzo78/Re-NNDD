@@ -2,41 +2,13 @@ import type { ZodIssue } from 'zod';
 
 export type NicoRankingErrorOptions = {
   cause?: unknown;
-  url?: string;
-  attempt?: number;
 };
 
 export class NicoRankingError extends Error {
   override readonly name: string = 'NicoRankingError';
-  readonly url?: string;
-  readonly attempt?: number;
   constructor(message: string, options: NicoRankingErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
-    if (options.url !== undefined) this.url = options.url;
-    if (options.attempt !== undefined) this.attempt = options.attempt;
   }
-}
-
-export class FetchError extends NicoRankingError {
-  override readonly name = 'FetchError';
-  readonly status?: number;
-  readonly statusText?: string;
-  constructor(
-    message: string,
-    options: NicoRankingErrorOptions & { status?: number; statusText?: string } = {},
-  ) {
-    super(message, options);
-    if (options.status !== undefined) this.status = options.status;
-    if (options.statusText !== undefined) this.statusText = options.statusText;
-  }
-}
-
-export class TimeoutError extends NicoRankingError {
-  override readonly name = 'TimeoutError';
-}
-
-export class AbortError extends NicoRankingError {
-  override readonly name = 'AbortError';
 }
 
 export class ExtractError extends NicoRankingError {

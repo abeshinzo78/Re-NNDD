@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { fetchSeriesVideos, type UserVideoItem } from '$lib/api';
   import { formatDate, formatDuration, formatNumber } from '$lib/format';
-  import { setQueue, itemHref, type PlaybackQueueItem } from '$lib/stores/playbackQueue';
+  import { onlineQueueItems, startQueue } from '$lib/playQueue';
   import { thumbFallback } from '$lib/thumbnail';
 
   let seriesId = $derived(page.params.id ?? '');
@@ -21,24 +21,10 @@
     return `/video/${id}?from=series&seriesId=${encodeURIComponent(seriesId)}&seriesTitle=${encodeURIComponent(seriesTitle)}`;
   }
 
-  function toQueueItems(): PlaybackQueueItem[] {
-    return items
-      .filter((it) => !!it.contentId)
-      .map((it) => ({
-        videoId: it.contentId,
-        title: it.title,
-        thumbnailUrl: it.thumbnailUrl,
-        lengthSeconds: it.lengthSeconds,
-        source: 'online',
-      }));
-  }
-
   function startPlayAll(startIndex = 0) {
-    const queueItems = toQueueItems();
-    if (queueItems.length === 0) return;
-    const idx = Math.max(0, Math.min(queueItems.length - 1, startIndex));
-    setQueue('series', seriesId, seriesTitle || seriesId, queueItems, idx);
-    void goto(itemHref(queueItems[idx]));
+    const label = seriesTitle || seriesId;
+    const href = startQueue('series', seriesId, label, onlineQueueItems(items), startIndex);
+    if (href) void goto(href);
   }
 
   async function load() {

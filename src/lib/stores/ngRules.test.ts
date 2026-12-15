@@ -28,6 +28,14 @@ describe('isRankingItemBlocked', () => {
     owner: { id: '999', name: '太郎', ownerType: 'user' },
   };
 
+  test('category matches the genre read with the tags', () => {
+    const rules = [makeRule({ targetType: 'category', matchMode: 'exact', pattern: 'ゲーム' })];
+    expect(isRankingItemBlocked(rules, item, [], 'ゲーム').blocked).toBe(true);
+    expect(isRankingItemBlocked(rules, item, [], 'アニメ').blocked).toBe(false);
+    expect(isRankingItemBlocked(rules, item, [], null).blocked).toBe(false);
+    expect(isRankingItemBlocked(rules, item).blocked).toBe(false);
+  });
+
   test('video_id exact match blocks', () => {
     const rules = [makeRule({ targetType: 'video_id', matchMode: 'exact', pattern: 'sm12345' })];
     expect(isRankingItemBlocked(rules, item).blocked).toBe(true);

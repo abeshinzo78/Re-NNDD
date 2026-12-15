@@ -1,12 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { PluginInfo, PluginManifest } from './types';
+import type { PluginInfo } from './types';
 
 export function pluginListInstalled(): Promise<PluginInfo[]> {
   return invoke<PluginInfo[]>('plugin_list_installed');
-}
-
-export function pluginGetManifest(id: string): Promise<PluginManifest | null> {
-  return invoke<PluginManifest | null>('plugin_get_manifest', { id });
 }
 
 export function pluginInstallFromZip(path: string, replace: boolean): Promise<PluginInfo> {

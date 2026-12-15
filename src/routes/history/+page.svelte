@@ -8,8 +8,16 @@
     type HistorySource,
   } from '$lib/stores/history';
   import { formatDuration } from '$lib/format';
+  import { readResumePosition } from '$lib/player/resumePosition';
   import { thumbFallback } from '$lib/thumbnail';
   import VideoActionMenu from '$lib/VideoActionMenu.svelte';
+  import {
+    countHistoryBySource,
+    filterHistory,
+    historyItemHref,
+    historySource,
+    resumePercent,
+  } from '$lib/history/view';
 
   let history = $state<HistoryItem[]>([]);
   let filter = $state<'all' | HistorySource>('all');
@@ -20,35 +28,11 @@
     history = getHistory();
   });
 
-  let visible = $derived.by(() => {
-    let list = history;
-    if (filterShort) {
-      list = list.filter((h) => h.videoId.startsWith('ss'));
-    }
-    if (filter !== 'all') {
-      list = list.filter((h) => (h.source ?? 'online') === filter);
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      list = list.filter(
-        (h) =>
-          h.title.toLowerCase().includes(q) ||
-          h.videoId.toLowerCase().includes(q) ||
-          (h.uploaderName ?? '').toLowerCase().includes(q),
-      );
-    }
-    return list;
-  });
+  let visible = $derived(
+    filterHistory(history, { source: filter, shortOnly: filterShort, query: searchQuery }),
+  );
 
-  let counts = $derived.by(() => {
-    let online = 0;
-    let local = 0;
-    for (const h of history) {
-      if ((h.source ?? 'online') === 'local') local++;
-      else online++;
-    }
-    return { online, local, all: history.length };
-  });
+  let counts = $derived(countHistoryBySource(history));
 
   function handleClear() {
     if (confirm('履歴をすべて削除しますか？')) {
@@ -57,26 +41,8 @@
     }
   }
 
-  function hrefFor(item: HistoryItem): string {
-    return (item.source ?? 'online') === 'local'
-      ? `/library/${item.videoId}?from=history`
-      : `/video/${item.videoId}?from=history`;
-  }
-
-  function getResumeSeconds(videoId: string): number {
-    try {
-      return Number(localStorage.getItem(`resume:${videoId}`)) || 0;
-    } catch {
-      return 0;
-    }
-  }
-
-  function resumePercent(videoId: string, duration?: number): number | null {
-    if (!duration || duration <= 0) return null;
-    const pos = getResumeSeconds(videoId);
-    if (pos <= 0) return null;
-    const pct = Math.min(100, (pos / duration) * 100);
-    return pct < 3 ? null : pct;
+  function resumePercentFor(item: HistoryItem): number | null {
+    return resumePercent(readResumePosition(item.videoId), item.duration);
   }
 
   function handleDeleteItem(videoId: string, source?: string) {
@@ -142,9 +108,9 @@
     </p>
   {:else}
     <ul class="list">
-      {#each visible as item (item.videoId + '@' + (item.source ?? 'online'))}
+      {#each visible as item (item.videoId + '@' + historySource(item))}
         <li class="item">
-          <a href={hrefFor(item)} class="thumb-link">
+          <a href={historyItemHref(item)} class="thumb-link">
             {#if item.thumbnailUrl}
               <img
                 src={item.thumbnailUrl}
@@ -156,19 +122,19 @@
             {:else}
               <div class="thumb placeholder"></div>
             {/if}
-            {#if resumePercent(item.videoId, item.duration)}
-              {@const pct = resumePercent(item.videoId, item.duration)!}
+            {#if resumePercentFor(item)}
+              {@const pct = resumePercentFor(item)!}
               <div class="resume-overlay">
                 <div class="resume-bar">
                   <div class="resume-bar-inner" style:width="{pct}%"></div>
                 </div>
-                <span class="resume-time">{formatDuration(getResumeSeconds(item.videoId))}</span>
+                <span class="resume-time">{formatDuration(readResumePosition(item.videoId))}</span>
               </div>
             {/if}
           </a>
           <div class="info">
             <div class="title-row">
-              <a href={hrefFor(item)} class="title">{item.title}</a>
+              <a href={historyItemHref(item)} class="title">{item.title}</a>
               {#if (item.source ?? 'online') === 'local'}
                 <span class="src-tag local">ローカル</span>
               {:else}

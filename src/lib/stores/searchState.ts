@@ -42,11 +42,6 @@ export function saveSearchState(state: SearchState): void {
   }
 }
 
-export function clearSearchState(): void {
-  if (typeof sessionStorage === 'undefined') return;
-  sessionStorage.removeItem(KEY);
-}
-
 export function popularityScore(hit: SearchHit): number {
   const v = hit.viewCounter ?? 0;
   const m = hit.mylistCounter ?? 0;

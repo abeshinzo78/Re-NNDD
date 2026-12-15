@@ -4,6 +4,7 @@ use reqwest::header;
 
 use crate::api::auth::SessionStore;
 use crate::api::nvapi;
+use crate::api::video::ensure_valid_video_id;
 use crate::error::ApiError;
 
 const MAX_SECONDS: f64 = 60.0 * 60.0 * 24.0 * 7.0;
@@ -32,7 +33,7 @@ impl WatchHistoryClient {
         video_id: &str,
         seconds: f64,
     ) -> Result<(), ApiError> {
-        crate::api::video::ensure_valid_video_id(video_id)?;
+        ensure_valid_video_id(video_id)?;
         if !seconds.is_finite() || !(0.0..=MAX_SECONDS).contains(&seconds) {
             return Err(ApiError::InvalidQuery(format!(
                 "playback position out of range: {seconds}"

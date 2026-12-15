@@ -1,6 +1,16 @@
 import { describe, expect, test } from 'vitest';
 
-import { buildNiconiOptions, computeTotalFrames, runFrameLoop, type FrameSink } from './core';
+import {
+  buildNiconiOptions,
+  computeTotalFrames,
+  formatClipTime,
+  getFrameCount,
+  getFrameVpos,
+  parseClipTime,
+  runFrameLoop,
+  validateBurnInRange,
+  type FrameSink,
+} from './core';
 
 function fakeNico(timeline: Record<number, unknown[]>) {
   const drawn: number[] = [];
@@ -34,12 +44,32 @@ const recordingSink = (closeAt = Infinity) => {
   return { sink, calls };
 };
 
+describe('frame timing (niconicomments-convert の frame-timing と同じ)', () => {
+  test('getFrameCount は [start, end) に入るフレーム数', () => {
+    expect(getFrameCount(0, 10, 30)).toBe(300);
+    expect(getFrameCount(0, 10.2, 30)).toBe(306);
+    expect(getFrameCount(0.1, 0.3, 30)).toBe(6);
+    expect(getFrameCount(0, 5, 29.97)).toBe(150);
+    expect(getFrameCount(3, 3, 30)).toBe(0);
+  });
+
+  test('getFrameVpos は丸め誤差だけ吸収して切り上げる', () => {
+    expect(getFrameVpos(0, 0, 30)).toBe(0);
+    expect(getFrameVpos(1, 0, 30)).toBe(4);
+    expect(getFrameVpos(3, 0, 30)).toBe(10);
+    expect(getFrameVpos(0, 1.5, 30)).toBe(150);
+    expect(getFrameVpos(2997, 0, 29.97)).toBe(10000);
+    expect(getFrameVpos(1, 0, 59.94)).toBe(2);
+  });
+});
+
 describe('computeTotalFrames', () => {
-  test('convert 式 ceil(to - ss) * fps', () => {
+  test('ceil((to - ss) * fps)', () => {
     expect(computeTotalFrames(30, 10)).toBe(300);
-    expect(computeTotalFrames(30, 10.2)).toBe(330);
+    expect(computeTotalFrames(30, 10.2)).toBe(306);
     expect(computeTotalFrames(30, 10, 2)).toBe(240);
     expect(computeTotalFrames(30, 100, 0, 5)).toBe(150);
+    expect(computeTotalFrames(29.97, 10)).toBe(300);
   });
 
   test('fps 0 は 30 にフォールバック', () => {
@@ -48,7 +78,7 @@ describe('computeTotalFrames', () => {
 });
 
 describe('runFrameLoop', () => {
-  test('vpos = ceil(i * 100 / fps) + offset (convert と一致), 空フレームは描画しない', async () => {
+  test('vpos = ceil(ss * 100 + i * 100 / fps) (convert と一致), 空フレームは描画しない', async () => {
     const { nico, drawn } = fakeNico({});
     const { sink, calls } = recordingSink();
     let pngCount = 0;
@@ -89,7 +119,7 @@ describe('runFrameLoop', () => {
     expect(pngCount).toBe(2);
   });
 
-  test('offset は 1 秒ごとに 100 進む', async () => {
+  test('1 秒ごとに vpos が 100 進む', async () => {
     const { nico, drawn } = fakeNico({ 0: [{}], 50: [{}], 100: [{}], 150: [{}] });
     const { sink } = recordingSink();
     await runFrameLoop({
@@ -154,6 +184,55 @@ describe('runFrameLoop', () => {
     });
     expect(calls.length).toBe(5);
     expect(total).toBe(5);
+  });
+});
+
+describe('runFrameLoop (非整数 fps)', () => {
+  test('29.97fps でも累積誤差なく 2997 フレーム目が vpos 10000 (100 秒) に当たる', async () => {
+    const timeline: Record<number, unknown[]> = {};
+    timeline[10000] = [{}];
+    const { nico, drawn } = fakeNico(timeline);
+    const { sink, calls } = recordingSink();
+    const total = await runFrameLoop({
+      nico: nico as never,
+      toPng: async () => new Uint8Array(),
+      fps: 29.97,
+      durationSec: 100.1,
+      sink,
+    });
+    expect(total).toBe(3000);
+    expect(drawn).toEqual([10000]);
+    expect(calls.find((c) => c.kind === 'frame')?.index).toBe(2997);
+  });
+});
+
+describe('clip time', () => {
+  test('parseClipTime は 分:秒.小数 / 秒 を受け付ける', () => {
+    expect(parseClipTime('')).toBeUndefined();
+    expect(parseClipTime('  ')).toBeUndefined();
+    expect(parseClipTime('90')).toBe(90);
+    expect(parseClipTime('1:30')).toBe(90);
+    expect(parseClipTime('01:30.5')).toBe(90.5);
+    expect(parseClipTime('0:05.25')).toBe(5.25);
+    expect(parseClipTime('abc')).toBeNaN();
+    expect(parseClipTime('-1')).toBeNaN();
+  });
+
+  test('formatClipTime は 分:秒.小数2桁', () => {
+    expect(formatClipTime(90.5)).toBe('01:30.50');
+    expect(formatClipTime(5)).toBe('00:05.00');
+    expect(formatClipTime(undefined)).toBe('');
+  });
+
+  test('validateBurnInRange は convert と同じ条件で弾く', () => {
+    expect(validateBurnInRange(30, 60, {})).toBeNull();
+    expect(validateBurnInRange(30, 60, { startSec: 10, endSec: 20 })).toBeNull();
+    expect(validateBurnInRange(0, 60, {})).toMatch(/FPS/);
+    expect(validateBurnInRange(30, 60, { startSec: Number.NaN })).toMatch(/指定/);
+    expect(validateBurnInRange(30, 60, { startSec: 60 })).toMatch(/開始位置/);
+    expect(validateBurnInRange(30, 60, { startSec: 20, endSec: 10 })).toMatch(/終了位置/);
+    expect(validateBurnInRange(30, 60, { endSec: 61 })).toMatch(/終了位置/);
+    expect(validateBurnInRange(30, 0, { startSec: 5 })).toBeNull();
   });
 });
 

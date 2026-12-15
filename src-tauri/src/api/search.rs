@@ -1,13 +1,15 @@
 use async_trait::async_trait;
-use reqwest::{header, StatusCode};
+use reqwest::StatusCode;
 use serde_json::Value;
 use url::Url;
 
+use crate::api::nvapi::{self, NVAPI_BASE};
 use crate::api::types::{
     SearchField, SearchHit, SearchMeta, SearchQuery, SearchResponse, SearchTarget, SortDirection,
     SortSpec,
 };
 use crate::error::ApiError;
+use crate::util::json::json_value_as_i64;
 
 pub const MAX_OFFSET: u32 = 100_000;
 pub const MAX_LIMIT: u32 = 100;
@@ -16,12 +18,7 @@ pub const MAX_CONTEXT_LEN: usize = 40;
 const PRODUCTION_BASE: &str = "https://snapshot.search.nicovideo.jp";
 const SEARCH_PATH: &str = "/api/v2/snapshot/video/contents/search";
 
-const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
 const NVAPI_SEARCH_PATH: &str = "/v2/search/video";
-const NV_FRONTEND_ID: &str = "6";
-const NV_FRONTEND_VERSION: &str = "0";
-const NV_BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
-    (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
 #[async_trait]
 pub trait SearchApi: Send + Sync {
@@ -31,7 +28,6 @@ pub trait SearchApi: Send + Sync {
 pub struct SnapshotSearchClient {
     http: reqwest::Client,
     base_url: Url,
-    user_agent: String,
 }
 
 impl SnapshotSearchClient {
@@ -43,15 +39,7 @@ impl SnapshotSearchClient {
     pub fn with_base_url(base_url: &str, user_agent: &str) -> Result<Self, ApiError> {
         let base_url = Url::parse(base_url)?;
         let http = reqwest::Client::builder().user_agent(user_agent).build()?;
-        Ok(Self {
-            http,
-            base_url,
-            user_agent: user_agent.to_string(),
-        })
-    }
-
-    pub fn user_agent(&self) -> &str {
-        &self.user_agent
+        Ok(Self { http, base_url })
     }
 
     fn build_url(&self, query: &SearchQuery) -> Result<Url, ApiError> {
@@ -108,27 +96,12 @@ impl SearchApi for SnapshotSearchClient {
         let status = response.status();
         let bytes = response.bytes().await?;
 
-        match status {
-            StatusCode::OK => {
-                let body: SearchResponse = serde_json::from_slice(&bytes).map_err(|e| {
-                    ApiError::ResponseShape(format!("failed to parse 200 body: {e}"))
-                })?;
-                Ok(body)
-            }
-            StatusCode::BAD_REQUEST => {
-                let message = extract_error_message(&bytes).unwrap_or_else(|| "bad request".into());
-                Err(ApiError::QueryParseError(message))
-            }
-            StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
-            other => {
-                let message = extract_error_message(&bytes)
-                    .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
-                Err(ApiError::ServerError {
-                    status: other.as_u16(),
-                    message,
-                })
-            }
+        if status != StatusCode::OK {
+            return Err(search_status_error(status, &bytes, extract_error_message));
         }
+        let body: SearchResponse = serde_json::from_slice(&bytes)
+            .map_err(|e| ApiError::ResponseShape(format!("failed to parse 200 body: {e}")))?;
+        Ok(body)
     }
 }
 
@@ -145,10 +118,7 @@ impl NvapiSearchClient {
 
     pub fn with_base_url(base_url: &str, cookie: Option<String>) -> Result<Self, ApiError> {
         let base_url = Url::parse(base_url)?;
-        let http = reqwest::Client::builder()
-            .user_agent(NV_BROWSER_UA)
-            .gzip(true)
-            .build()?;
+        let http = nvapi::build_plain_http()?;
         Ok(Self {
             http,
             base_url,
@@ -185,38 +155,46 @@ impl SearchApi for NvapiSearchClient {
         let url = self.build_url(query)?;
         tracing::debug!(url = %url, authed = self.cookie.is_some(), "nvapi search request");
 
-        let mut request = self
-            .http
-            .get(url)
-            .header("X-Frontend-Id", NV_FRONTEND_ID)
-            .header("X-Frontend-Version", NV_FRONTEND_VERSION)
-            .header(header::REFERER, "https://www.nicovideo.jp/")
-            .header(header::ACCEPT, "application/json");
-        if let Some(cookie) = &self.cookie {
-            request = request.header(header::COOKIE, cookie);
-        }
-
-        let response = request.send().await?;
+        let request = nvapi::with_frontend_headers(self.http.get(url));
+        let response = nvapi::with_cookie(request, self.cookie.as_ref())
+            .send()
+            .await?;
         let status = response.status();
         let bytes = response.bytes().await?;
 
-        match status {
-            StatusCode::OK => parse_nvapi_response(&bytes),
-            StatusCode::BAD_REQUEST => {
-                let message = extract_nvapi_error(&bytes).unwrap_or_else(|| "bad request".into());
-                Err(ApiError::QueryParseError(message))
-            }
-            StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
-            other => {
-                let message = extract_nvapi_error(&bytes)
-                    .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
-                Err(ApiError::ServerError {
-                    status: other.as_u16(),
-                    message,
-                })
-            }
+        if status != StatusCode::OK {
+            return Err(search_status_error(status, &bytes, extract_nvapi_error));
         }
+        parse_nvapi_response(&bytes)
     }
+}
+
+fn search_status_error(
+    status: StatusCode,
+    body: &[u8],
+    extract_message: fn(&[u8]) -> Option<String>,
+) -> ApiError {
+    match status {
+        StatusCode::BAD_REQUEST => {
+            ApiError::QueryParseError(extract_message(body).unwrap_or_else(|| "bad request".into()))
+        }
+        StatusCode::TOO_MANY_REQUESTS => ApiError::RateLimited,
+        other => ApiError::ServerError {
+            status: other.as_u16(),
+            message: extract_message(body)
+                .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned()),
+        },
+    }
+}
+
+fn validate_limit(query: &SearchQuery) -> Result<(), ApiError> {
+    if query.limit == 0 || query.limit > MAX_LIMIT {
+        return Err(ApiError::InvalidQuery(format!(
+            "`limit` must be in 1..={MAX_LIMIT} (was {})",
+            query.limit
+        )));
+    }
+    Ok(())
 }
 
 fn map_sort(sort: Option<&SortSpec>) -> (&'static str, &'static str) {
@@ -244,13 +222,7 @@ fn validate_nvapi(query: &SearchQuery) -> Result<(), ApiError> {
     if query.q.trim().is_empty() {
         return Err(ApiError::InvalidQuery("`q` must not be empty".into()));
     }
-    if query.limit == 0 || query.limit > MAX_LIMIT {
-        return Err(ApiError::InvalidQuery(format!(
-            "`limit` must be in 1..={MAX_LIMIT} (was {})",
-            query.limit
-        )));
-    }
-    Ok(())
+    validate_limit(query)
 }
 
 fn nvapi_item_to_hit(v: &Value) -> Option<SearchHit> {
@@ -275,10 +247,7 @@ fn nvapi_item_to_hit(v: &Value) -> Option<SearchHit> {
     let owner_type = owner
         .and_then(|o| o.get("ownerType"))
         .and_then(Value::as_str);
-    let owner_id = owner.and_then(|o| o.get("id")).and_then(|x| {
-        x.as_i64()
-            .or_else(|| x.as_str().and_then(|s| s.parse::<i64>().ok()))
-    });
+    let owner_id = owner.and_then(|o| o.get("id")).and_then(json_value_as_i64);
     let (user_id, channel_id) = match owner_type {
         Some("channel") => (None, owner_id),
         _ => (owner_id, None),
@@ -345,12 +314,7 @@ fn parse_nvapi_response(bytes: &[u8]) -> Result<SearchResponse, ApiError> {
 }
 
 fn extract_nvapi_error(body: &[u8]) -> Option<String> {
-    let parsed: Value = serde_json::from_slice(body).ok()?;
-    parsed
-        .pointer("/meta/errorCode")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .filter(|s| !s.is_empty())
+    nvapi::error_code(body).filter(|s| !s.is_empty())
 }
 
 fn validate(query: &SearchQuery) -> Result<(), ApiError> {
@@ -366,12 +330,7 @@ fn validate(query: &SearchQuery) -> Result<(), ApiError> {
             query.offset
         )));
     }
-    if query.limit == 0 || query.limit > MAX_LIMIT {
-        return Err(ApiError::InvalidQuery(format!(
-            "`limit` must be in 1..={MAX_LIMIT} (was {})",
-            query.limit
-        )));
-    }
+    validate_limit(query)?;
     if query.context.is_empty() || query.context.chars().count() > MAX_CONTEXT_LEN {
         return Err(ApiError::InvalidQuery(format!(
             "`context` must be 1..={MAX_CONTEXT_LEN} characters"

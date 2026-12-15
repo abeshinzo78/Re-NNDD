@@ -97,7 +97,10 @@ async fn updated_ytdlp_downloads_a_niconico_video() {
     let out = dir.path().join("out");
 
     let mut seen: Vec<f64> = Vec::new();
-    let result = ytdlp::download(None, &url, &out, Some(cookie), |p| seen.push(p)).await;
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let result =
+        ytdlp::download_with_cancel(None, &url, &out, Some(cookie), |p| seen.push(p), cancel_rx)
+            .await;
 
     match old_path {
         Some(p) => std::env::set_var("PATH", p),

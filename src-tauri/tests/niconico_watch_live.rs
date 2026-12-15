@@ -95,7 +95,7 @@ async fn play_through(
 async fn guest_can_play_through_v4_preissued_hls() {
     let session = Arc::new(SessionStore::empty());
     let client = NiconicoWatchClient::new(Arc::clone(&session)).unwrap();
-    let mut page = client.fetch_watch_data("sm9").await.expect("watch v4");
+    let mut page = client.fetch_watch_v4("sm9").await.expect("watch v4");
     assert!(page.is_guest);
     assert!(page.preissued_hls.is_some(), "v4 should pre-issue HLS");
     assert!(session.domand_bid().is_some(), "v4 should set domand_bid");
@@ -123,6 +123,76 @@ async fn guest_access_rights_fallback_works_without_preissued_hls() {
     assert!(page.is_guest);
     assert!(page.preissued_hls.is_none());
     play_through("guest html sm9", &page, &client, &session).await;
+}
+
+fn tag_list(page: &WatchPageData) -> Vec<(String, bool, bool)> {
+    page.video
+        .tags
+        .iter()
+        .map(|t| (t.name.clone(), t.is_locked, t.is_category))
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "外部ネットワーク (nicovideo.jp) が要る。NNDD_TEST_COOKIE があればログイン状態で比べる"]
+async fn watch_page_matches_the_v4_api() {
+    use nndd_next_lib::api::video::WatchApi;
+    let session = logged_in_session().unwrap_or_else(|| Arc::new(SessionStore::empty()));
+    let client = NiconicoWatchClient::new(Arc::clone(&session)).unwrap();
+    for id in ["sm9", SERIES_VIDEO, "so46975082", "nm2829323"] {
+        let page = client.fetch_watch_page(id).await.expect("watch page");
+        let api = client.fetch_watch_v4(id).await.expect("watch v4");
+        let (p, a) = (&page.video, &api.video);
+        assert_eq!(
+            (&p.id, &p.title, &p.description, p.duration),
+            (&a.id, &a.title, &a.description, a.duration),
+            "{id}"
+        );
+        assert_eq!(
+            (&p.thumbnail_url, &p.registered_at, &p.content_type),
+            (&a.thumbnail_url, &a.registered_at, &a.content_type),
+            "{id}"
+        );
+        assert_eq!(tag_list(&page), tag_list(&api), "{id}");
+        assert_eq!(page.genre, api.genre, "{id}");
+        assert_eq!(page.ok_reason, api.ok_reason, "{id}");
+        assert_eq!(page.is_guest, api.is_guest, "{id}");
+        assert_eq!(page.viewer.is_some(), api.viewer.is_some(), "{id}");
+        assert_eq!(page.domand.is_some(), api.domand.is_some(), "{id}");
+        assert_eq!(page.lazy_key.is_some(), api.lazy_key.is_some(), "{id}");
+        assert!(page.watch_track_id.is_some(), "{id}");
+        assert_eq!(
+            page.nv_comment.as_ref().map(|c| (&c.server, &c.params)),
+            api.nv_comment.as_ref().map(|c| (&c.server, &c.params)),
+            "{id}"
+        );
+        assert_eq!(
+            page.is_storyboard_available, api.is_storyboard_available,
+            "{id}"
+        );
+        assert_eq!(
+            (
+                page.access.is_authentication_required,
+                page.access.is_ppv,
+                page.access.is_admission,
+                page.access.is_premium_only
+            ),
+            (
+                api.access.is_authentication_required,
+                api.access.is_ppv,
+                api.access.is_admission,
+                api.access.is_premium_only
+            ),
+            "{id}"
+        );
+        println!(
+            "[{id}] {} tags={} genre={:?} guest={}",
+            p.title,
+            p.tags.len(),
+            page.genre.as_ref().map(|g| &g.label),
+            page.is_guest
+        );
+    }
 }
 
 #[tokio::test]

@@ -1,7 +1,8 @@
 use parking_lot::RwLock;
-use reqwest::header::SET_COOKIE;
+use reqwest::header::{HeaderMap, COOKIE, SET_COOKIE};
 use reqwest::redirect::Policy;
 
+use crate::api::nvapi;
 use crate::error::ApiError;
 use crate::library::settings;
 
@@ -17,8 +18,6 @@ fn write_trimmed(slot: &RwLock<Option<String>>, value: String) {
 }
 
 const LOGIN_URL: &str = "https://account.nicovideo.jp/api/v1/login?site=niconico";
-const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
-    (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
 #[derive(Default)]
 pub struct SessionStore {
@@ -149,6 +148,38 @@ fn login_endpoint_gone(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 404 | 405 | 410)
 }
 
+fn login_client() -> Result<reqwest::Client, ApiError> {
+    Ok(nvapi::client_builder().redirect(Policy::none()).build()?)
+}
+
+#[derive(Default)]
+struct LoginCookies {
+    user_session: Option<String>,
+    mfa_session: Option<String>,
+}
+
+fn read_login_cookies(headers: &HeaderMap) -> LoginCookies {
+    let mut cookies = LoginCookies::default();
+    for header_value in headers.get_all(SET_COOKIE) {
+        let raw = match header_value.to_str() {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        if let Some(rest) = raw.strip_prefix("user_session=") {
+            let value = rest.split(';').next().unwrap_or("");
+            if !value.is_empty() && value != "deleted" {
+                cookies.user_session = Some(value.to_string());
+            }
+        } else if let Some(rest) = raw.strip_prefix("mfa_session=") {
+            let value = rest.split(';').next().unwrap_or("");
+            if !value.is_empty() {
+                cookies.mfa_session = Some(value.to_string());
+            }
+        }
+    }
+    cookies
+}
+
 pub async fn login_with_password(email: &str, password: &str) -> Result<LoginOutcome, ApiError> {
     if email.is_empty() || password.is_empty() {
         return Err(ApiError::InvalidQuery(
@@ -156,10 +187,7 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<LoginOut
         ));
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent(BROWSER_UA)
-        .redirect(Policy::none())
-        .build()?;
+    let client = login_client()?;
 
     let form = [("mail_tel", email), ("password", password)];
     let response = client.post(LOGIN_URL).form(&form).send().await?;
@@ -170,25 +198,10 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<LoginOut
         });
     }
 
-    let mut user_session: Option<String> = None;
-    let mut mfa_session: Option<String> = None;
-    for header_value in response.headers().get_all(SET_COOKIE) {
-        let raw = match header_value.to_str() {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        if let Some(rest) = raw.strip_prefix("user_session=") {
-            let value = rest.split(';').next().unwrap_or("");
-            if !value.is_empty() && value != "deleted" {
-                user_session = Some(value.to_string());
-            }
-        } else if let Some(rest) = raw.strip_prefix("mfa_session=") {
-            let value = rest.split(';').next().unwrap_or("");
-            if !value.is_empty() {
-                mfa_session = Some(value.to_string());
-            }
-        }
-    }
+    let LoginCookies {
+        user_session,
+        mfa_session,
+    } = read_login_cookies(response.headers());
 
     if let Some(token) = user_session {
         return Ok(LoginOutcome::Success {
@@ -211,15 +224,12 @@ pub async fn login_mfa(
         ));
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent(BROWSER_UA)
-        .redirect(Policy::none())
-        .build()?;
+    let client = login_client()?;
 
     let form = [("oneTimePassword", one_time_password)];
     let response = client
         .post(LOGIN_URL)
-        .header("Cookie", format!("mfa_session={mfa_session}"))
+        .header(COOKIE, format!("mfa_session={mfa_session}"))
         .form(&form)
         .send()
         .await?;
@@ -230,21 +240,7 @@ pub async fn login_mfa(
         });
     }
 
-    let mut user_session: Option<String> = None;
-    for header_value in response.headers().get_all(SET_COOKIE) {
-        let raw = match header_value.to_str() {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        if let Some(rest) = raw.strip_prefix("user_session=") {
-            let value = rest.split(';').next().unwrap_or("");
-            if !value.is_empty() && value != "deleted" {
-                user_session = Some(value.to_string());
-            }
-        }
-    }
-
-    if let Some(token) = user_session {
+    if let Some(token) = read_login_cookies(response.headers()).user_session {
         return Ok(LoginOutcome::Success {
             user_session: token,
         });
@@ -303,6 +299,29 @@ mod tests {
             store.session_cookie().as_deref(),
             Some("user_session=user_session_1_x")
         );
+    }
+
+    #[test]
+    fn reads_login_cookies_from_set_cookie_headers() {
+        let mut headers = HeaderMap::new();
+        for raw in [
+            "nicosid=1.2; Path=/",
+            "user_session=deleted; Path=/",
+            "mfa_session=mfa-1; Path=/",
+            "user_session=user_session_1_x; Path=/; HttpOnly",
+        ] {
+            headers.append(SET_COOKIE, raw.parse().unwrap());
+        }
+        let cookies = read_login_cookies(&headers);
+        assert_eq!(cookies.user_session.as_deref(), Some("user_session_1_x"));
+        assert_eq!(cookies.mfa_session.as_deref(), Some("mfa-1"));
+
+        let mut only_deleted = HeaderMap::new();
+        only_deleted.append(SET_COOKIE, "user_session=deleted".parse().unwrap());
+        only_deleted.append(SET_COOKIE, "mfa_session=; Path=/".parse().unwrap());
+        let cookies = read_login_cookies(&only_deleted);
+        assert_eq!(cookies.user_session, None);
+        assert_eq!(cookies.mfa_session, None);
     }
 
     #[test]

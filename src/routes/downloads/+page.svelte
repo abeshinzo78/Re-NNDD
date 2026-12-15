@@ -7,9 +7,15 @@
     listDownloads,
     startDownload,
     type DownloadQueueItem,
-    type DownloadStatus,
   } from '$lib/api';
   import { formatDate } from '$lib/format';
+  import { createFlash } from '$lib/flash.svelte';
+  import {
+    canStartDownload,
+    downloadStatusLabel,
+    isEnqueueableVideoId,
+    progressPercent,
+  } from '$lib/downloads/status';
 
   let items = $state<DownloadQueueItem[]>([]);
   let loading = $state(false);
@@ -17,16 +23,9 @@
 
   let videoIdInput = $state('');
   let enqueueing = $state(false);
-  let toast = $state<string | null>(null);
-  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  const toast = createFlash<string>(2200);
 
   let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-  function showToast(msg: string) {
-    toast = msg;
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast = null), 2200);
-  }
 
   async function refresh() {
     try {
@@ -41,18 +40,18 @@
     e.preventDefault();
     const id = videoIdInput.trim();
     if (!id) return;
-    if (!/^[A-Za-z0-9]+$/.test(id)) {
-      showToast('動画 ID は英数字のみ（例: sm9, so12345）');
+    if (!isEnqueueableVideoId(id)) {
+      toast.show('動画 ID は英数字のみ（例: sm9, so12345）');
       return;
     }
     enqueueing = true;
     try {
       await enqueueDownload(id);
       videoIdInput = '';
-      showToast(`${id} をキューに追加`);
+      toast.show(`${id} をキューに追加`);
       await refresh();
     } catch (err) {
-      showToast(`追加に失敗: ${err}`);
+      toast.show(`追加に失敗: ${err}`);
     } finally {
       enqueueing = false;
     }
@@ -65,53 +64,28 @@
       await cancelDownload(item.id);
       await refresh();
     } catch (err) {
-      showToast(`キャンセル失敗: ${err}`);
+      toast.show(`キャンセル失敗: ${err}`);
     }
   }
 
   async function onStart(item: DownloadQueueItem) {
     try {
       await startDownload(item.id);
-      showToast(`${item.videoId} の DL を開始`);
+      toast.show(`${item.videoId} の DL を開始`);
       await refresh();
     } catch (err) {
-      showToast(`DL 開始失敗: ${err}`);
+      toast.show(`DL 開始失敗: ${err}`);
     }
-  }
-
-  function canStart(s: DownloadStatus): boolean {
-    return s === 'pending' || s === 'paused' || s === 'error';
   }
 
   async function onClearFinished() {
     try {
       const n = await clearFinishedDownloads();
-      showToast(n > 0 ? `${n} 件削除` : '削除対象なし');
+      toast.show(n > 0 ? `${n} 件削除` : '削除対象なし');
       await refresh();
     } catch (err) {
-      showToast(`掃除失敗: ${err}`);
+      toast.show(`掃除失敗: ${err}`);
     }
-  }
-
-  function statusLabel(s: DownloadStatus): string {
-    switch (s) {
-      case 'pending':
-        return '待機中';
-      case 'downloading':
-        return 'DL 中';
-      case 'done':
-        return '完了';
-      case 'error':
-        return 'エラー';
-      case 'paused':
-        return '一時停止';
-      default:
-        return s;
-    }
-  }
-
-  function progressPct(p: number): number {
-    return Math.round(Math.max(0, Math.min(1, p)) * 100);
   }
 
   onMount(async () => {
@@ -123,7 +97,7 @@
 
   onDestroy(() => {
     if (pollTimer) clearInterval(pollTimer);
-    if (toastTimer) clearTimeout(toastTimer);
+    toast.dispose();
   });
 </script>
 
@@ -172,16 +146,16 @@
         {#each items as item (item.id)}
           <tr class="row" class:err={item.status === 'error'}>
             <td>
-              <span class="badge {item.status}">{statusLabel(item.status)}</span>
+              <span class="badge {item.status}">{downloadStatusLabel(item.status)}</span>
               {#if item.retryCount > 0}
                 <span class="retry" title="リトライ回数">×{item.retryCount}</span>
               {/if}
             </td>
             <td><code>{item.videoId}</code></td>
             <td>
-              <div class="progress-wrap" title={`${progressPct(item.progress)}%`}>
-                <div class="progress-bar" style:width="{progressPct(item.progress)}%"></div>
-                <span class="progress-num">{progressPct(item.progress)}%</span>
+              <div class="progress-wrap" title={`${progressPercent(item.progress)}%`}>
+                <div class="progress-bar" style:width="{progressPercent(item.progress)}%"></div>
+                <span class="progress-num">{progressPercent(item.progress)}%</span>
               </div>
               {#if item.errorMessage}
                 <div class="err-msg" title={item.errorMessage}>{item.errorMessage}</div>
@@ -202,7 +176,7 @@
               {/if}
             </td>
             <td class="actions">
-              {#if canStart(item.status)}
+              {#if canStartDownload(item.status)}
                 <button type="button" class="start" onclick={() => onStart(item)}> DL 開始 </button>
               {/if}
               <button type="button" class="cancel" onclick={() => onCancel(item)}> 削除 </button>
@@ -213,8 +187,8 @@
     </table>
   {/if}
 
-  {#if toast}
-    <div class="toast" role="status">{toast}</div>
+  {#if toast.value}
+    <div class="toast" role="status">{toast.value}</div>
   {/if}
 </section>
 

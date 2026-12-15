@@ -24,10 +24,6 @@ export function closePalette(): void {
   open = false;
 }
 
-export function togglePalette(): void {
-  open = !open;
-}
-
 export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   {
     id: 'app.nav.home',

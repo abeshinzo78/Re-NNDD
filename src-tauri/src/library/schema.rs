@@ -1,7 +1,7 @@
 use rusqlite::{params, Connection};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::LibraryError;
+use crate::util::time::try_now_unix_secs;
 
 pub struct Migration {
     pub version: u32,
@@ -87,9 +87,7 @@ fn current_version(conn: &Connection) -> Result<u32, LibraryError> {
 }
 
 fn now_unix() -> Result<i64, LibraryError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+    try_now_unix_secs()
         .map_err(|e| LibraryError::Integrity(format!("system clock before unix epoch: {e}")))
 }
 

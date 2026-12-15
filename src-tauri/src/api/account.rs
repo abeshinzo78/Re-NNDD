@@ -1,15 +1,11 @@
-use std::time::Duration;
-
 use reqwest::header;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::api::auth::SessionStore;
+use crate::api::nvapi::{self, NVAPI_BASE};
 use crate::error::ApiError;
-
-const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
-const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
-    (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+use crate::util::json::json_value_as_id_string;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,7 +34,7 @@ pub fn parse_account(body: &[u8]) -> Result<AccountInfo, ApiError> {
         .ok_or_else(|| ApiError::ResponseShape("users/me has no data.user".into()))?;
     let id = user
         .get("id")
-        .and_then(crate::api::video::json_value_as_id_string)
+        .and_then(json_value_as_id_string)
         .ok_or_else(|| ApiError::ResponseShape("users/me has no user.id".into()))?;
     Ok(AccountInfo {
         id,
@@ -78,17 +74,9 @@ pub async fn fetch_account_state_at(base: &str, session: &SessionStore) -> Accou
 }
 
 async fn request_account(base: &str, cookie: &str) -> Result<Option<AccountInfo>, ApiError> {
-    let http = reqwest::Client::builder()
-        .user_agent(BROWSER_UA)
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
-        .build()?;
-    let response = http
-        .get(format!("{}/v1/users/me", base.trim_end_matches('/')))
-        .header("X-Frontend-Id", "6")
-        .header("X-Frontend-Version", "0")
-        .header(header::REFERER, "https://www.nicovideo.jp/")
-        .header(header::ACCEPT, "application/json")
+    let http = nvapi::build_http()?;
+    let url = format!("{}/v1/users/me", nvapi::trim_base(base));
+    let response = nvapi::with_frontend_headers(http.get(url))
         .header(header::COOKIE, cookie)
         .send()
         .await?;
@@ -102,10 +90,7 @@ async fn request_account(base: &str, cookie: &str) -> Result<Option<AccountInfo>
             status: status.as_u16(),
             message: format!(
                 "users/me returned {status}: {}",
-                String::from_utf8_lossy(&bytes)
-                    .chars()
-                    .take(200)
-                    .collect::<String>()
+                nvapi::body_preview(&bytes, 200)
             ),
         });
     }

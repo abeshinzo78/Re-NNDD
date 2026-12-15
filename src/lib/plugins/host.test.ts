@@ -16,7 +16,6 @@ vi.mock('./api', () => ({
   pluginInstallFromZip: vi.fn(),
   pluginUninstall: vi.fn(),
   pluginSetEnabled: vi.fn(async () => undefined),
-  pluginGetManifest: vi.fn(),
   pluginInvoke: vi.fn(),
 }));
 

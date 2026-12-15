@@ -2,7 +2,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::api::nvapi;
+use crate::api::video::ensure_valid_video_id;
 use crate::error::ApiError;
+use crate::util::json::non_empty_str;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,11 +35,7 @@ pub struct ContentsTree {
 }
 
 fn non_empty(node: &Value, pointer: &str) -> Option<String> {
-    node.pointer(pointer)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
+    non_empty_str(node.pointer(pointer))
 }
 
 fn parse_video(node: &Value) -> Option<TreeVideo> {
@@ -99,16 +97,15 @@ impl ContentsTreeClient {
     }
 
     pub async fn fetch(&self, video_id: &str) -> Result<ContentsTree, ApiError> {
-        crate::api::video::ensure_valid_video_id(video_id)?;
+        ensure_valid_video_id(video_id)?;
         let url = format!(
             "{}/v2/videos/{video_id}/contents-tree?sensitiveContents=mask",
             self.nvapi_base
         );
-        let mut request = nvapi::with_frontend_headers(self.http.get(&url));
-        if let Some(cookie) = &self.cookie {
-            request = request.header(reqwest::header::COOKIE, cookie);
-        }
-        let response = request.send().await?;
+        let request = nvapi::with_frontend_headers(self.http.get(&url));
+        let response = nvapi::with_cookie(request, self.cookie.as_ref())
+            .send()
+            .await?;
         let status = response.status();
         let body = response.bytes().await?;
         if !status.is_success() {

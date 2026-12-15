@@ -4,16 +4,17 @@
   import { page } from '$app/state';
   import Player from './Player.svelte';
   import type { PlayerComment } from './types';
+  import { miniPlayer } from './miniPlayerStore.svelte';
   import {
+    draggedGeometry,
+    fitGeometryToViewport,
     MINI_CONSTANTS,
-    miniPlayer,
+    resizedGeometry,
     snapGeometry,
-    clamp,
-    clampWidth,
-    type MiniGeometry,
-  } from './miniPlayerStore.svelte';
+  } from './miniGeometry';
   import { getBool, getNum } from '$lib/stores/settings.svelte';
   import { readSavedMuted, readSavedVolume } from './volumePersistence';
+  import { readResumePosition, writeResumePosition } from './resumePosition';
   import { PositionSync, positionSyncInfoOf } from './positionSync';
   import {
     dtoToPlayerComment,
@@ -70,11 +71,7 @@
     positionSync.saveAt(t);
     const id = miniPlayer.source?.videoId;
     if (id && Number.isFinite(t) && t > 0) {
-      try {
-        localStorage.setItem(`resume:${id}`, String(Math.floor(t)));
-      } catch {
-        /* ignore */
-      }
+      writeResumePosition(id, t);
     }
   }
 
@@ -100,11 +97,7 @@
 
   function getResumeFor(id: string): number {
     if (!getBool('playback.resume_enabled')) return 0;
-    try {
-      return Number(localStorage.getItem(`resume:${id}`)) || 0;
-    } catch {
-      return 0;
-    }
+    return readResumePosition(id);
   }
 
   function staleSnapshot(currentId: string, expectedNxtId: string, idx: number): boolean {
@@ -243,11 +236,7 @@
     positionSync.timeUpdate(t);
     const id = miniPlayer.source?.videoId;
     if (id && t > 0) {
-      try {
-        localStorage.setItem(`resume:${id}`, String(Math.floor(t)));
-      } catch {
-        /* ignore */
-      }
+      writeResumePosition(id, t);
     }
   }
 
@@ -357,12 +346,16 @@
 
   function onDragPointerMove(e: PointerEvent) {
     if (!isDragging || !dragStart || e.pointerId !== dragStart.pid) return;
-    const height = miniPlayer.geometry.width / MINI_CONSTANTS.ASPECT_RATIO;
-    const maxX = Math.max(MINI_CONSTANTS.MARGIN, window.innerWidth - miniPlayer.geometry.width);
-    const maxY = Math.max(MINI_CONSTANTS.MARGIN, window.innerHeight - height);
-    const nx = clamp(dragStart.gx + (e.clientX - dragStart.x), 0, maxX);
-    const ny = clamp(dragStart.gy + (e.clientY - dragStart.y), 0, maxY);
-    miniPlayer.setGeometry({ width: miniPlayer.geometry.width, x: nx, y: ny });
+    miniPlayer.setGeometry(
+      draggedGeometry(
+        dragStart,
+        e.clientX,
+        e.clientY,
+        miniPlayer.geometry.width,
+        window.innerWidth,
+        window.innerHeight,
+      ),
+    );
   }
 
   function onDragPointerUp(e: PointerEvent) {
@@ -406,19 +399,9 @@
 
   function onResizePointerMove(e: PointerEvent) {
     if (!isResizing || !resizeStart || e.pointerId !== resizeStart.pid) return;
-    const dx = resizeStart.x - e.clientX;
-    const dy = resizeStart.y - e.clientY;
-    const deltaW = Math.max(dx, dy * MINI_CONSTANTS.ASPECT_RATIO);
-    const newW = clampWidth(resizeStart.w + deltaW);
-    const wDiff = newW - resizeStart.w;
-    const hDiff = wDiff / MINI_CONSTANTS.ASPECT_RATIO;
-    const nx = clamp(resizeStart.gx - wDiff, 0, Math.max(0, window.innerWidth - newW));
-    const ny = clamp(
-      resizeStart.gy - hDiff,
-      0,
-      Math.max(0, window.innerHeight - newW / MINI_CONSTANTS.ASPECT_RATIO),
+    miniPlayer.setGeometry(
+      resizedGeometry(resizeStart, e.clientX, e.clientY, window.innerWidth, window.innerHeight),
     );
-    miniPlayer.setGeometry({ width: newW, x: nx, y: ny });
   }
 
   function onResizePointerUp(e: PointerEvent) {
@@ -435,20 +418,9 @@
   }
 
   function onWindowResize() {
-    const g = miniPlayer.geometry;
-    const w = clampWidth(
-      Math.min(
-        g.width,
-        Math.max(MINI_CONSTANTS.MIN_WIDTH, window.innerWidth - MINI_CONSTANTS.MARGIN * 2),
-      ),
+    miniPlayer.setGeometry(
+      fitGeometryToViewport(miniPlayer.geometry, window.innerWidth, window.innerHeight),
     );
-    const h = w / MINI_CONSTANTS.ASPECT_RATIO;
-    const next: MiniGeometry = {
-      width: w,
-      x: clamp(g.x, 0, Math.max(0, window.innerWidth - w)),
-      y: clamp(g.y, 0, Math.max(0, window.innerHeight - h)),
-    };
-    miniPlayer.setGeometry(next);
   }
 
   function onKeyDown(e: KeyboardEvent) {

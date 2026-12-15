@@ -1,5 +1,13 @@
 import type { PlayerComment } from './types';
 import type { PositionSyncInfo } from './positionSync';
+import {
+  ASPECT_RATIO,
+  clamp,
+  clampWidth,
+  DEFAULT_WIDTH,
+  MARGIN,
+  type MiniGeometry,
+} from './miniGeometry';
 
 export type MiniSource =
   | {
@@ -16,18 +24,7 @@ export type MiniSource =
       localAudioSrc?: string;
     };
 
-export type MiniGeometry = {
-  x: number;
-  y: number;
-  width: number;
-};
-
 const GEOM_STORAGE_KEY = 'miniPlayer.geometry.v1';
-const DEFAULT_WIDTH = 360;
-const MIN_WIDTH = 240;
-const MAX_WIDTH = 720;
-const MARGIN = 20;
-const ASPECT_RATIO = 16 / 9;
 
 function loadGeometry(): MiniGeometry {
   if (typeof window === 'undefined') {
@@ -58,27 +55,6 @@ function loadGeometry(): MiniGeometry {
     width,
     x: Math.max(MARGIN, window.innerWidth - width - MARGIN),
     y: Math.max(MARGIN, window.innerHeight - height - MARGIN),
-  };
-}
-
-export function clampWidth(w: number): number {
-  return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(w)));
-}
-
-export function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
-}
-
-export function snapGeometry(g: MiniGeometry, vw: number, vh: number): MiniGeometry {
-  const height = g.width / ASPECT_RATIO;
-  const cx = g.x + g.width / 2;
-  const cy = g.y + height / 2;
-  const leftSide = cx < vw / 2;
-  const topSide = cy < vh / 2;
-  return {
-    width: g.width,
-    x: leftSide ? MARGIN : Math.max(MARGIN, vw - g.width - MARGIN),
-    y: topSide ? MARGIN : Math.max(MARGIN, vh - height - MARGIN),
   };
 }
 
@@ -234,11 +210,3 @@ class MiniPlayerStore {
 }
 
 export const miniPlayer = new MiniPlayerStore();
-
-export const MINI_CONSTANTS = {
-  MIN_WIDTH,
-  MAX_WIDTH,
-  MARGIN,
-  ASPECT_RATIO,
-  DEFAULT_WIDTH,
-};

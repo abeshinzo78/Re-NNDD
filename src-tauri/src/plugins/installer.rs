@@ -79,16 +79,7 @@ pub fn install_from_zip_bytes(
     let manifest_text = read_manifest_text(&mut archive)?;
     let manifest = PluginManifest::parse_and_validate(&manifest_text, Some(app_version))?;
 
-    let mut has_entry = false;
-    for i in 0..archive.len() {
-        let file = archive.by_index(i)?;
-        let safe = safe_relative_path(&file)?;
-        if !file.is_dir() && safe.to_string_lossy() == manifest.entry {
-            has_entry = true;
-            break;
-        }
-    }
-    if !has_entry {
+    if !contains_file(&mut archive, &manifest.entry)? {
         return Err(InstallError::EntryMissing {
             entry: manifest.entry.clone(),
         });
@@ -106,76 +97,98 @@ pub fn install_from_zip_bytes(
     }
     std::fs::create_dir_all(&tmp)?;
 
-    let extract_result: Result<(), InstallError> = (|| {
-        let mut total_bytes: u64 = 0;
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let safe = safe_relative_path(&file)?;
-            let out_path = tmp.join(&safe);
-            if file.is_dir() {
-                std::fs::create_dir_all(&out_path)?;
-                continue;
-            }
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut out = std::fs::File::create(&out_path)?;
-            let mut limited = std::io::Read::take(file.by_ref(), MAX_ENTRY_BYTES + 1);
-            let copied = std::io::copy(&mut limited, &mut out)?;
-            if copied > MAX_ENTRY_BYTES {
-                return Err(InstallError::SizeLimit {
-                    reason: format!(
-                        "entry {} exceeded {} bytes",
-                        safe.display(),
-                        MAX_ENTRY_BYTES
-                    ),
-                });
-            }
-            total_bytes = total_bytes.saturating_add(copied);
-            if total_bytes > MAX_TOTAL_BYTES {
-                return Err(InstallError::SizeLimit {
-                    reason: format!("total extracted size exceeded {} bytes", MAX_TOTAL_BYTES),
-                });
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(e) = extract_result {
+    if let Err(e) = extract_all(&mut archive, &tmp) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
 
-    let backup = if target.exists() {
-        let bk = plugins_root.join(format!("{}.bak~{}", manifest.id, suffix));
-        if bk.exists() {
-            std::fs::remove_dir_all(&bk)?;
-        }
-        if let Err(e) = std::fs::rename(&target, &bk) {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(InstallError::Io(e));
-        }
-        Some(bk)
-    } else {
-        None
-    };
-
-    if let Err(e) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_dir_all(&tmp);
-        if let Some(bk) = backup {
-            let _ = std::fs::rename(&bk, &target);
-        }
-        return Err(InstallError::Io(e));
-    }
-
-    if let Some(bk) = backup {
-        let _ = std::fs::remove_dir_all(&bk);
-    }
+    let backup = plugins_root.join(format!("{}.bak~{}", manifest.id, suffix));
+    swap_into_place(&tmp, &target, &backup)?;
 
     Ok(InstallResult {
         manifest,
         installed_at: target,
     })
+}
+
+fn contains_file<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    entry: &str,
+) -> Result<bool, InstallError> {
+    for i in 0..archive.len() {
+        let file = archive.by_index(i)?;
+        let safe = safe_relative_path(&file)?;
+        if !file.is_dir() && safe.to_string_lossy() == entry {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn extract_all<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    dest: &Path,
+) -> Result<(), InstallError> {
+    let mut total_bytes: u64 = 0;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        let safe = safe_relative_path(&file)?;
+        let out_path = dest.join(&safe);
+        if file.is_dir() {
+            std::fs::create_dir_all(&out_path)?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = std::fs::File::create(&out_path)?;
+        let mut limited = std::io::Read::take(file.by_ref(), MAX_ENTRY_BYTES + 1);
+        let copied = std::io::copy(&mut limited, &mut out)?;
+        if copied > MAX_ENTRY_BYTES {
+            return Err(InstallError::SizeLimit {
+                reason: format!(
+                    "entry {} exceeded {} bytes",
+                    safe.display(),
+                    MAX_ENTRY_BYTES
+                ),
+            });
+        }
+        total_bytes = total_bytes.saturating_add(copied);
+        if total_bytes > MAX_TOTAL_BYTES {
+            return Err(InstallError::SizeLimit {
+                reason: format!("total extracted size exceeded {} bytes", MAX_TOTAL_BYTES),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn swap_into_place(tmp: &Path, target: &Path, backup: &Path) -> Result<(), InstallError> {
+    let backup = if target.exists() {
+        if backup.exists() {
+            std::fs::remove_dir_all(backup)?;
+        }
+        if let Err(e) = std::fs::rename(target, backup) {
+            let _ = std::fs::remove_dir_all(tmp);
+            return Err(InstallError::Io(e));
+        }
+        Some(backup)
+    } else {
+        None
+    };
+
+    if let Err(e) = std::fs::rename(tmp, target) {
+        let _ = std::fs::remove_dir_all(tmp);
+        if let Some(bk) = backup {
+            let _ = std::fs::rename(bk, target);
+        }
+        return Err(InstallError::Io(e));
+    }
+
+    if let Some(bk) = backup {
+        let _ = std::fs::remove_dir_all(bk);
+    }
+    Ok(())
 }
 
 pub fn cleanup_stale_dirs(plugins_root: &Path) {
