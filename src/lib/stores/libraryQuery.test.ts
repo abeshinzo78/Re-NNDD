@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { filterToSearchQuery, normalizeFilter } from './smartPlaylists';
+import { filterToSearchQuery, normalizeFilter, smartUploaderOf } from './smartPlaylists';
 import {
   activeFilterCount,
   addTagFilter,
@@ -317,33 +317,29 @@ describe('toSmartPlaylistFilter', () => {
     expect('uploaderType' in f).toBe(false);
   });
 
-  it('チャンネル投稿は channelId で検索される', () => {
+  it('チャンネル投稿はチャンネルの動画で絞り込まれる', () => {
     const f = normalizeFilter(
       toSmartPlaylistFilter(state({ q: 'a', uploaderId: 'ch123', uploaderType: 'channel' })),
     );
-    const query = filterToSearchQuery(f);
-    expect(query.filters).toContainEqual({ field: 'channelId', op: 'eq', value: 'ch123' });
+    expect(smartUploaderOf(f)).toEqual({ kind: 'channel', id: '123' });
+    expect(filterToSearchQuery(f).filters).toEqual([]);
   });
 
-  it('ユーザ投稿 / 種別不明は userId で検索される', () => {
+  it('ユーザ投稿 / 種別不明はユーザーの動画で絞り込まれる', () => {
     for (const uploaderType of ['user', '']) {
       const f = normalizeFilter(
         toSmartPlaylistFilter(state({ q: 'a', uploaderId: '1', uploaderType })),
       );
-      expect(filterToSearchQuery(f).filters).toContainEqual({
-        field: 'userId',
-        op: 'eq',
-        value: '1',
-      });
+      expect(smartUploaderOf(f)).toEqual({ kind: 'user', id: '1' });
     }
   });
 });
 
 describe('checkSmartPlaylistSave', () => {
-  it('キーワードかタグが要る (投稿者だけでは保存させない)', () => {
+  it('キーワード・タグ・投稿者のどれかが要る', () => {
     expect(checkSmartPlaylistSave(state({ q: 'ミク' })).canSave).toBe(true);
     expect(checkSmartPlaylistSave(state({ tags: ['東方'] })).canSave).toBe(true);
-    expect(checkSmartPlaylistSave(state({ uploaderId: '1234' })).canSave).toBe(false);
+    expect(checkSmartPlaylistSave(state({ uploaderId: '1234' })).canSave).toBe(true);
     expect(checkSmartPlaylistSave(DEFAULT_LIBRARY_FILTER).canSave).toBe(false);
   });
 

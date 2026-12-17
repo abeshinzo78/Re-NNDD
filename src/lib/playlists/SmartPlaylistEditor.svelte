@@ -45,7 +45,7 @@
 
         <label class="field">
           <span>キーワード</span>
-          <input type="text" bind:value={draft.q} placeholder="タイトル / タグ / コメント" />
+          <input type="text" bind:value={draft.q} placeholder="タイトル / タグ" />
         </label>
 
         <label class="field">
@@ -103,7 +103,7 @@
         </div>
 
         <label class="field">
-          <span>上限件数 (空欄=制限なし)</span>
+          <span>上限件数 (空欄=最大 500 件)</span>
           <input type="number" min="1" bind:value={draft.limit} />
         </label>
       </fieldset>

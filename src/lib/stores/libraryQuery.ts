@@ -207,7 +207,7 @@ export function checkSmartPlaylistSave(state: LibraryFilterState): SmartPlaylist
   if (online.q) notes.push('キーワードの対象はタイトルとタグのみ (保存コメントは対象外)');
   if (state.uploaderId && state.uploaderType !== 'user' && state.uploaderType !== 'channel')
     notes.push('投稿者の種別が不明のため、ユーザー ID (userId) として検索します');
-  return { canSave: !!(online.q || online.tags?.length), dropped, notes };
+  return { canSave: !!(online.q || online.tags?.length || online.uploaderId), dropped, notes };
 }
 
 export function canSearchComments(q: string): boolean {

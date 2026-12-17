@@ -32,6 +32,10 @@ export type FilterClause = {
   value: string;
 };
 
+export type JsonFilter =
+  | { type: 'equal'; field: SearchField; value: string }
+  | { type: 'and' | 'or'; filters: JsonFilter[] };
+
 export type SortDirection = 'asc' | 'desc';
 
 export type SortSpec = {
@@ -44,6 +48,7 @@ export type SearchQuery = {
   targets: SearchTarget[];
   fields?: SearchField[];
   filters?: FilterClause[];
+  jsonFilter?: JsonFilter;
   sort?: SortSpec;
   offset?: number;
   limit?: number;

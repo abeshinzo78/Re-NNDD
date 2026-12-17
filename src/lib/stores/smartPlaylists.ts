@@ -1,4 +1,11 @@
-import type { FilterClause, SearchField, SearchQuery, SearchTarget, SortSpec } from '$lib/api';
+import type {
+  FilterClause,
+  JsonFilter,
+  SearchField,
+  SearchQuery,
+  SearchTarget,
+  SortSpec,
+} from '$lib/api';
 import { pick } from '$lib/format';
 import { createPersistedCollection, rand36 } from './persistedStore';
 
@@ -135,6 +142,8 @@ const DEFAULT_SORT: SortSpec = { field: 'viewCounter', direction: 'desc' };
 
 const SEARCH_MAX_LIMIT = 100;
 
+const tagEqual = (value: string): JsonFilter => ({ type: 'equal', field: 'tagsExact', value });
+
 export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
   const q = (f.q ?? '').trim();
   const andTags = (f.tags ?? []).filter((t) => t.length > 0);
@@ -143,6 +152,7 @@ export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
   let searchQ = '';
   let targets: SearchTarget[] = ['title'];
   const filters: FilterClause[] = [];
+  const tagFilters: JsonFilter[] = [];
 
   if (q) {
     searchQ = q;
@@ -155,13 +165,12 @@ export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
     targets = ['tagsExact'];
   }
   for (const t of q ? andTags : andTags.slice(1)) {
-    filters.push({ field: 'tagsExact', op: 'eq', value: t });
+    tagFilters.push(tagEqual(t));
+  }
+  if (orTags.length > 0 && (q || andTags.length > 0)) {
+    tagFilters.push({ type: 'or', filters: orTags.map(tagEqual) });
   }
 
-  if (f.uploaderId) {
-    const field: SearchField = f.uploaderType === 'channel' ? 'channelId' : 'userId';
-    filters.push({ field, op: 'eq', value: f.uploaderId });
-  }
   if (f.minDuration != null) {
     filters.push({ field: 'lengthSeconds', op: 'gte', value: String(f.minDuration) });
   }
@@ -199,9 +208,40 @@ export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
     targets,
     fields,
     filters,
+    jsonFilter:
+      tagFilters.length === 0
+        ? undefined
+        : tagFilters.length === 1
+          ? tagFilters[0]
+          : { type: 'and', filters: tagFilters },
     sort,
     limit,
     offset: 0,
+  };
+}
+
+export type SmartUploader = { kind: 'user' | 'channel'; id: string };
+
+export function smartUploaderOf(f: SmartPlaylistFilter): SmartUploader | null {
+  const id = f.uploaderId?.trim();
+  if (!id) return null;
+  return f.uploaderType === 'channel'
+    ? { kind: 'channel', id: id.replace(/^ch/i, '') }
+    : { kind: 'user', id };
+}
+
+const SORT_FIELD_TO_OWNER_LIST = {
+  posted_at: 'registeredAt',
+  view_count: 'viewCount',
+  comment_count: 'commentCount',
+  mylist_count: 'mylistCount',
+  duration_sec: 'duration',
+} as const;
+
+export function ownerListSort(f: SmartPlaylistFilter): { key: string; order: 'asc' | 'desc' } {
+  return {
+    key: pick(SORT_FIELD_TO_OWNER_LIST, f.sortBy, 'viewCount'),
+    order: f.sortOrder ?? 'desc',
   };
 }
 

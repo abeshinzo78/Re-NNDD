@@ -71,6 +71,9 @@ impl SnapshotSearchClient {
                 let key = format!("filters[{}][{}]", clause.field.as_str(), clause.op.as_key());
                 pairs.append_pair(&key, &clause.value);
             }
+            if let Some(filter) = &query.json_filter {
+                pairs.append_pair("jsonFilter", &filter.to_api_value().to_string());
+            }
             let sort = query.sort.clone().unwrap_or(SortSpec {
                 field: SearchField::ViewCounter,
                 direction: SortDirection::Desc,
@@ -371,7 +374,7 @@ fn default_user_agent() -> String {
 mod tests {
     use super::*;
     use crate::api::types::{
-        FilterClause, FilterOp, SearchField, SearchTarget, SortDirection, SortSpec,
+        FilterClause, FilterOp, JsonFilter, SearchField, SearchTarget, SortDirection, SortSpec,
     };
 
     fn baseline() -> SearchQuery {
@@ -443,6 +446,72 @@ mod tests {
                 || raw.contains("filters%5BviewCounter%5D%5Bgte%5D=1000"),
             "missing filters clause in {raw}"
         );
+    }
+
+    #[test]
+    fn build_url_encodes_the_json_filter() {
+        let client = SnapshotSearchClient::with_base_url("https://example.test", "ua/0").unwrap();
+        let mut q = baseline();
+        assert!(!client
+            .build_url(&q)
+            .unwrap()
+            .query_pairs()
+            .any(|(k, _)| k == "jsonFilter"));
+
+        q.json_filter = Some(JsonFilter::And {
+            filters: vec![
+                JsonFilter::Equal {
+                    field: SearchField::TagsExact,
+                    value: "A".into(),
+                },
+                JsonFilter::Or {
+                    filters: vec![JsonFilter::Equal {
+                        field: SearchField::TagsExact,
+                        value: "B".into(),
+                    }],
+                },
+            ],
+        });
+        let url = client.build_url(&q).unwrap();
+        let qs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        let sent: Value = serde_json::from_str(qs.get("jsonFilter").unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "type": "and",
+                "filters": [
+                    { "type": "equal", "field": "tagsExact", "value": "A" },
+                    { "type": "or", "filters": [
+                        { "type": "equal", "field": "tagsExact", "value": "B" }
+                    ] }
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn json_filter_is_read_from_the_frontend_query() {
+        let q: SearchQuery = serde_json::from_value(serde_json::json!({
+            "q": "a",
+            "targets": ["title"],
+            "jsonFilter": {
+                "type": "or",
+                "filters": [{ "type": "equal", "field": "tagsExact", "value": "x" }]
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            q.json_filter,
+            Some(JsonFilter::Or {
+                filters: vec![JsonFilter::Equal {
+                    field: SearchField::TagsExact,
+                    value: "x".into(),
+                }],
+            })
+        );
+        let without: SearchQuery =
+            serde_json::from_value(serde_json::json!({ "q": "a", "targets": ["title"] })).unwrap();
+        assert_eq!(without.json_filter, None);
     }
 
     #[test]
