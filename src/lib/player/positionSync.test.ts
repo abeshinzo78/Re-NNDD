@@ -32,6 +32,22 @@ describe('PositionSync', () => {
     ]);
   });
 
+  it('sends the same second again after a failed save', async () => {
+    const { saver, sync } = setup();
+    saver.mockRejectedValueOnce(new Error('offline'));
+    sync.started();
+    sync.saveAt(95);
+    await vi.waitFor(() => expect(saver).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    sync.saveAt(95.5);
+    expect(saver.mock.calls).toEqual([
+      ['sm9', 95],
+      ['sm9', 95],
+    ]);
+    sync.saveAt(95.8);
+    expect(saver).toHaveBeenCalledTimes(2);
+  });
+
   it('saves 0 at the end and keeps it when leaving afterwards', () => {
     const { saver, sync } = setup();
     sync.started();
