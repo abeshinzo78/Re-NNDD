@@ -5,6 +5,7 @@
   import Player from '$lib/player/Player.svelte';
   import CommentList from '$lib/player/CommentList.svelte';
   import QueueBanner from '$lib/QueueBanner.svelte';
+  import LockIcon from '$lib/LockIcon.svelte';
   import PipPlaceholder from '$lib/player/PipPlaceholder.svelte';
   import CommentSnapshots from '$lib/library/CommentSnapshots.svelte';
   import BurnInExportPanel from '$lib/burnin/BurnInExportPanel.svelte';
@@ -588,7 +589,7 @@
                 href={tagSearchHref(tag.name)}
                 title="このタグで検索"
               >
-                {#if tag.isLocked}<span class="lock" aria-hidden="true">🔒</span>{/if}
+                {#if tag.isLocked}<LockIcon />{/if}
                 {tag.name}
               </a>
             {/each}
@@ -1077,10 +1078,6 @@
   .tag.locked {
     background: var(--theme-accent-bg);
     color: var(--theme-accent-soft);
-  }
-  .lock {
-    font-size: 9px;
-    opacity: 0.7;
   }
   :global(body:has(:fullscreen)) .head,
   :global(body:has(:fullscreen)) .divider,

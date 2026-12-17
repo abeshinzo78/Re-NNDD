@@ -5,6 +5,7 @@
   import Player from '$lib/player/Player.svelte';
   import CommentList from '$lib/player/CommentList.svelte';
   import QueueBanner from '$lib/QueueBanner.svelte';
+  import LockIcon from '$lib/LockIcon.svelte';
   import OwnerCard from '$lib/video/OwnerCard.svelte';
   import SeriesCard from '$lib/video/SeriesCard.svelte';
   import ContentsTreeList from '$lib/video/ContentsTreeList.svelte';
@@ -612,7 +613,7 @@
                 href={tagSearchHref(tag.name)}
                 title="このタグで検索"
               >
-                {#if tag.isLocked}<span class="lock" aria-hidden="true">🔒</span>{/if}
+                {#if tag.isLocked}<LockIcon />{/if}
                 {tag.name}
               </a>
             {/each}
@@ -1023,10 +1024,6 @@
   .tag.locked:hover {
     background: var(--theme-accent-border);
     color: var(--theme-text);
-  }
-  .lock {
-    font-size: 9px;
-    opacity: 0.7;
   }
   .related h3 {
     margin: 0 0 8px;
