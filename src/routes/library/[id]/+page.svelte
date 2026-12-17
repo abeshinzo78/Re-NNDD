@@ -172,7 +172,7 @@
   });
 
   function handleEnded() {
-    const next = advanceQueueAfter(local?.videoId ?? videoId);
+    const next = advanceQueueAfter(page.url, local?.videoId ?? videoId);
     if (next) void goto(next);
   }
 

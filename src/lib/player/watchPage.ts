@@ -33,8 +33,8 @@ export function shouldForceAutoplay(url: URL, videoId: string): boolean {
   return q.items[q.index]?.videoId === videoId;
 }
 
-export function advanceQueueAfter(currentVideoId: string): string | null {
-  if (!getBool('playback.autoplay_queue')) return null;
+export function advanceQueueAfter(url: URL, currentVideoId: string): string | null {
+  if (!openedFromQueue(url) || !getBool('playback.autoplay_queue')) return null;
   const q = getQueue();
   const idx = q ? queueIndexOf(q, currentVideoId) : -1;
   const nxt = idx < 0 ? undefined : q!.items[idx + 1];

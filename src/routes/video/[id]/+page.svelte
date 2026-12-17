@@ -275,7 +275,7 @@
 
   function handleEnded() {
     positionSync.finished();
-    const next = advanceQueueAfter(payload?.videoId ?? videoId);
+    const next = advanceQueueAfter(page.url, payload?.videoId ?? videoId);
     if (next) void goto(next);
   }
 

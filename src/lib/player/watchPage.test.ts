@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import { setQueue, type PlaybackQueueItem } from '$lib/stores/playbackQueue';
+import { getQueue, setQueue, type PlaybackQueueItem } from '$lib/stores/playbackQueue';
 import { saveSearchState } from '$lib/stores/searchState';
 import {
+  advanceQueueAfter,
   localBackLink,
   onlineBackLink,
   ownerPageHref,
@@ -112,6 +113,17 @@ describe('onlineBackLink', () => {
       href: '/playlists',
       label: '← プレイリストに戻る',
     });
+  });
+});
+
+describe('advanceQueueAfter', () => {
+  test('moves on only when the video was opened from the queue', () => {
+    setQueue('mylist', '42', 'お気に入り', items);
+    expect(advanceQueueAfter(url('/video/sm1'), 'sm1')).toBeNull();
+    expect(getQueue()?.index).toBe(0);
+    expect(advanceQueueAfter(url('/video/sm1?from=queue'), 'sm1')).toBe('/video/sm2?from=queue');
+    expect(getQueue()?.index).toBe(1);
+    expect(advanceQueueAfter(url('/video/sm2?from=queue'), 'sm2')).toBeNull();
   });
 });
 
