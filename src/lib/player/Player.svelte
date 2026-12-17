@@ -472,9 +472,11 @@
               networkRecoveryAttempts += 1;
               loadingMessage = `通信エラー — 再試行中 (${networkRecoveryAttempts}/${MAX_RECOVERY_ATTEMPTS})…`;
               const delay = 500 * Math.pow(2, networkRecoveryAttempts - 1);
+              const instance = hls;
               setTimeout(() => {
+                if (hls !== instance) return;
                 try {
-                  hls?.startLoad();
+                  instance.startLoad();
                 } catch {
                   /* */
                 }
