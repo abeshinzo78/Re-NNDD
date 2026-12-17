@@ -122,14 +122,20 @@ describe('PluginManager', () => {
     expect(pm.list).toEqual([info]);
   });
 
-  test('installFromZip offers to replace an installed plugin', async () => {
+  test('installFromZip replaces the plugin with the ZIP that was confirmed', async () => {
     vi.stubGlobal('confirm', () => true);
-    mocks.openDialog.mockResolvedValue('/tmp/hello.zip');
+    mocks.openDialog
+      .mockResolvedValueOnce('/tmp/hello.zip')
+      .mockResolvedValueOnce('/tmp/other.zip');
     mocks.pluginInstallFromZip
       .mockRejectedValueOnce('plugin already installed')
       .mockResolvedValueOnce(info);
     await pm.installFromZip();
-    expect(mocks.pluginInstallFromZip).toHaveBeenLastCalledWith('/tmp/hello.zip', true);
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1);
+    expect(mocks.pluginInstallFromZip.mock.calls).toEqual([
+      ['/tmp/hello.zip', false],
+      ['/tmp/hello.zip', true],
+    ]);
     expect(pm.message).toEqual({ kind: 'ok', text: 'Hello を上書きインストールしました' });
   });
 

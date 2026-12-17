@@ -80,30 +80,33 @@ export class PluginManager {
     });
   }
 
-  async #install(overwrite: boolean, ok: (installed: PluginInfo) => string) {
-    const selected = await pickPluginZip();
-    if (selected === null) return;
-    const installed = await pluginInstallFromZip(selected, overwrite);
+  async #install(zip: string, overwrite: boolean, ok: (installed: PluginInfo) => string) {
+    const installed = await pluginInstallFromZip(zip, overwrite);
     this.message = { kind: 'ok', text: ok(installed) };
     await this.refresh();
   }
 
   async installFromZip() {
     this.message = null;
+    let zip: string | null = null;
     try {
+      zip = await pickPluginZip();
+      if (zip === null) return;
       await this.#install(
+        zip,
         false,
         (p) =>
           `${p.name} (${p.version}) をインストールしました。設定の「有効化」をオンにすると次回ロードされます。`,
       );
     } catch (e) {
-      if (!String(e).includes('already installed')) {
+      if (zip === null || !String(e).includes('already installed')) {
         this.message = { kind: 'error', text: `インストール失敗: ${e}` };
       } else if (
         await confirmDialog('同じ ID のプラグインが既にインストールされています。上書きしますか?')
       ) {
+        const chosen = zip;
         await this.#try('上書き失敗', () =>
-          this.#install(true, (p) => `${p.name} を上書きインストールしました`),
+          this.#install(chosen, true, (p) => `${p.name} を上書きインストールしました`),
         );
       }
     }
