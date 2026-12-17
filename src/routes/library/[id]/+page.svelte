@@ -259,20 +259,26 @@
     }
   }
 
+  async function showSnapshot(snapId: number) {
+    const owner = videoId;
+    const cs = await loadSnapshotComments(snapId);
+    if (videoId !== owner) return;
+    const newComments = cs.map(dtoToPlayerComment);
+    const vid = playerRef?.getVideo();
+    const t = vid ? vid.currentTime : currentTime;
+    _pendingResumeTime = t;
+    comments = newComments;
+    commentsSettled = true;
+    activeSnapshotId = snapId;
+    playerKey++;
+  }
+
   async function switchSnapshot(snapId: number) {
     if (snapshotLoading) return;
     snapshotLoading = true;
     snapshotMessage = null;
     try {
-      const cs = await loadSnapshotComments(snapId);
-      const newComments = cs.map(dtoToPlayerComment);
-      const vid = playerRef?.getVideo();
-      const t = vid ? vid.currentTime : currentTime;
-      _pendingResumeTime = t;
-      comments = newComments;
-      commentsSettled = true;
-      activeSnapshotId = snapId;
-      playerKey++;
+      await showSnapshot(snapId);
       void loadSnapshots(videoId);
     } catch (e) {
       snapshotMessage = `コメント読込失敗: ${e}`;
@@ -288,10 +294,17 @@
     snapshotMessage = null;
     try {
       const newId = await refetchVideoComments(vid);
+      if (videoId !== vid) return;
       await loadSnapshots(vid);
-      snapshotMessage = `再取得完了 (新スナップショット #${newId})`;
-      activeSnapshotId = newId;
+      if (videoId !== vid) return;
+      try {
+        await showSnapshot(newId);
+        snapshotMessage = `再取得完了 (新スナップショット #${newId})`;
+      } catch (e) {
+        snapshotMessage = `再取得は完了しましたが、コメントを読み込めませんでした: ${e}`;
+      }
     } catch (e) {
+      if (videoId !== vid) return;
       snapshotMessage = `再取得失敗: ${e}`;
     } finally {
       snapshotLoading = false;
