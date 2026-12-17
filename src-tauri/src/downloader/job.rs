@@ -96,25 +96,31 @@ pub(crate) async fn run_one_download(
             .collect(),
         None => ytdlp_tag_records(info),
     };
-    let comment_records: Vec<CommentRecord> = comments.iter().map(comment_record).collect();
+    let comment_records: Option<Vec<CommentRecord>> =
+        comments.map(|comments| comments.iter().map(comment_record).collect());
 
     {
         let mut guard = library.lock().await;
         ensure_queued(&guard, queue_id)?;
-        videos::ingest_downloaded(
-            &mut guard,
-            &IngestPayload {
-                video: &video_record,
-                tags: &tag_records,
-                comments: &comment_records,
-            },
-        )
+        match comment_records.as_deref() {
+            Some(comments) => videos::ingest_downloaded(
+                &mut guard,
+                &IngestPayload {
+                    video: &video_record,
+                    tags: &tag_records,
+                    comments,
+                },
+            ),
+            None => {
+                videos::ingest_downloaded_without_comments(&mut guard, &video_record, &tag_records)
+            }
+        }
         .map_err(|e| ApiError::Downloader(format!("library ingest failed: {e}")))?;
     }
 
     tracing::info!(
         video_id = %video_id,
-        comments = comment_records.len(),
+        comments = ?comment_records.as_ref().map(Vec::len),
         "yt-dlp download finished"
     );
     Ok(())
@@ -160,16 +166,16 @@ async fn fetch_comments(
     session: &Arc<SessionStore>,
     video_id: &str,
     page: Option<&WatchPageData>,
-) -> Result<Vec<Comment>, ApiError> {
+) -> Result<Option<Vec<Comment>>, ApiError> {
     let Some(setup) = page.and_then(|p| p.nv_comment.as_ref()) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let client = ThreadsClient::new(Arc::clone(session))?;
     Ok(match client.fetch_comments_patiently(setup).await {
-        Ok(comments) => comments,
+        Ok(comments) => Some(comments),
         Err(e) => {
-            tracing::warn!(video_id, error = %e, "comment fetch failed; saving without comments");
-            Vec::new()
+            tracing::warn!(video_id, error = %e, "comment fetch failed; keeping the stored comments");
+            None
         }
     })
 }
