@@ -401,7 +401,7 @@ if (typeof globalThis !== 'undefined') {
 
 export function loadSettings(): Promise<void> {
   if (loadPromise) return loadPromise;
-  loadPromise = (async () => {
+  const attempt = (async () => {
     try {
       const all = await getSettings();
       for (const k of Object.keys(all)) {
@@ -417,7 +417,11 @@ export function loadSettings(): Promise<void> {
       loaded = true;
     }
   })();
-  return loadPromise;
+  loadPromise = attempt;
+  attempt.catch(() => {
+    if (loadPromise === attempt) loadPromise = null;
+  });
+  return attempt;
 }
 
 export function isLoaded(): boolean {

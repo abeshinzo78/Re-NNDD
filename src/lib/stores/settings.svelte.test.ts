@@ -48,6 +48,24 @@ describe('loadSettings', () => {
   });
 });
 
+describe('loadSettings after a failure', () => {
+  it('asks again on the next call and shares one request between concurrent callers', async () => {
+    vi.resetModules();
+    api.getSettings.mockClear();
+    api.getSettings.mockRejectedValueOnce(new Error('db busy'));
+    const fresh = await import('./settings.svelte');
+
+    await expect(fresh.loadSettings()).rejects.toThrow('db busy');
+    expect(fresh.isLoaded()).toBe(true);
+
+    const first = fresh.loadSettings();
+    expect(fresh.loadSettings()).toBe(first);
+    await first;
+    expect(api.getSettings).toHaveBeenCalledTimes(2);
+    expect(fresh.get('playback.default_rate')).toBe(1.5);
+  });
+});
+
 describe('SETTING_DEFS (regression guard for plugin system)', () => {
   it('has exactly the expected number of built-in settings', () => {
     expect(SETTING_DEFS.length).toBe(30);

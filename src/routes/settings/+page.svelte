@@ -38,7 +38,11 @@
   const ytdlp = new YtdlpUpdater(refreshAppInfo);
 
   onMount(async () => {
-    await loadSettings();
+    try {
+      await loadSettings();
+    } catch (e) {
+      message = { kind: 'error', text: `設定の読み込みに失敗しました: ${e}` };
+    }
     void auth.refresh();
     void refreshAppInfo();
     void plugins.refresh();
