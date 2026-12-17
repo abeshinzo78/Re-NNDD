@@ -437,6 +437,11 @@ function parseValue(def: SettingDef<unknown>, raw: string | undefined): unknown 
       const n = Number(raw);
       return Number.isFinite(n) ? n : def.default;
     }
+    case 'select': {
+      if (typeof def.default !== 'number') return raw;
+      const n = raw.trim() === '' ? NaN : Number(raw);
+      return Number.isFinite(n) ? n : def.default;
+    }
     default:
       return raw;
   }

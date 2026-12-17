@@ -9,7 +9,15 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('$lib/api', () => api);
 
-import { isLoaded, loadSettings, SETTING_DEFS, type SettingDef } from './settings.svelte';
+import {
+  get,
+  getNum,
+  isLoaded,
+  loadSettings,
+  setSetting,
+  SETTING_DEFS,
+  type SettingDef,
+} from './settings.svelte';
 
 describe('loadSettings', () => {
   it('updates readers of isLoaded() when loading finishes', async () => {
@@ -24,6 +32,19 @@ describe('loadSettings', () => {
     flushSync();
     cleanup();
     expect(seen).toEqual([false, true]);
+  });
+
+  it('reads numeric select settings as numbers', async () => {
+    await loadSettings();
+    expect(get('playback.default_rate')).toBe(1.5);
+    expect(getNum('playback.default_rate')).toBe(1.5);
+    expect(get('comment.mode')).toBe('flash');
+    await setSetting('playback.default_rate', '1.0');
+    expect(get('playback.default_rate')).toBe(1);
+    await setSetting('playback.default_rate', 'abc');
+    expect(get('playback.default_rate')).toBe(1);
+    await setSetting('playback.default_rate', '');
+    expect(get('playback.default_rate')).toBe(1);
   });
 });
 

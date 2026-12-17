@@ -15,6 +15,21 @@ export const SETTINGS_SECTIONS: { id: string; label: string; description?: strin
   { id: 'plugins', label: 'プラグイン', description: 'インストール済みプラグインの管理' },
 ];
 
+export function selectedOptionValue(
+  def: { options?: readonly { value: string }[] },
+  current: unknown,
+): string {
+  const str = String(current);
+  const options = def.options ?? [];
+  if (options.some((o) => o.value === str)) return str;
+  const num = typeof current === 'number' ? current : Number(str);
+  if (str.trim() !== '' && Number.isFinite(num)) {
+    const hit = options.find((o) => o.value.trim() !== '' && Number(o.value) === num);
+    if (hit) return hit.value;
+  }
+  return str;
+}
+
 /** セクションに属する設定定義を表示順に返す */
 export function defsForSection(id: string) {
   return [...SETTING_DEFS].filter((d) => d.section === id).sort((a, b) => a.order - b.order);
