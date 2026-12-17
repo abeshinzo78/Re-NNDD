@@ -1,6 +1,31 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
-import { SETTING_DEFS, type SettingDef } from './settings.svelte';
+import { flushSync } from 'svelte';
+import { describe, expect, it, vi } from 'vitest';
+
+const api = vi.hoisted(() => ({
+  getSettings: vi.fn(async () => ({ 'playback.default_rate': '1.5', 'comment.mode': 'flash' })),
+  setSettingRaw: vi.fn(async () => {}),
+  deleteSettingRaw: vi.fn(async () => {}),
+}));
+vi.mock('$lib/api', () => api);
+
+import { isLoaded, loadSettings, SETTING_DEFS, type SettingDef } from './settings.svelte';
+
+describe('loadSettings', () => {
+  it('updates readers of isLoaded() when loading finishes', async () => {
+    const seen: boolean[] = [];
+    const cleanup = $effect.root(() => {
+      $effect(() => {
+        seen.push(isLoaded());
+      });
+    });
+    flushSync();
+    await loadSettings();
+    flushSync();
+    cleanup();
+    expect(seen).toEqual([false, true]);
+  });
+});
 
 describe('SETTING_DEFS (regression guard for plugin system)', () => {
   it('has exactly the expected number of built-in settings', () => {

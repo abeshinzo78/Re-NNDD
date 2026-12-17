@@ -366,7 +366,7 @@ export const SETTING_DEFS = [
 export type SettingKey = (typeof SETTING_DEFS)[number]['key'];
 
 const cache = $state<Record<string, string>>({});
-let loaded = false;
+let loaded = $state(false);
 let loadPromise: Promise<void> | null = null;
 
 const LS_THEME_KEY = 'appearance.theme';
