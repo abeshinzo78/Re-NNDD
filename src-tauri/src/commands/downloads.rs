@@ -5,7 +5,7 @@ use tokio::sync::watch;
 
 use crate::api::auth::SessionStore;
 use crate::downloader::job::run_one_download;
-use crate::downloader::tasks::DownloadTasks;
+use crate::downloader::tasks::{DownloadTasks, StartRefused};
 use crate::error::{ApiError, AppError, Result};
 use crate::library::db::LibraryHandle;
 use crate::library::queue::{self, DownloadQueueItem};
@@ -60,7 +60,8 @@ pub async fn start_download(
     tasks: State<'_, DownloadTasks>,
     app: tauri::AppHandle,
 ) -> Result<()> {
-    let (video_id, previous_status) = {
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let video_id = {
         let conn = library.lock().await;
         let item = queue::get_by_id(&conn, id)
             .map_err(AppError::from)?
@@ -69,22 +70,16 @@ pub async fn start_download(
             return Err(AppError::Other("既に DL 中です".into()));
         }
         validate_video_id(&item.video_id)?;
-        queue::mark_status(&conn, id, "downloading").map_err(AppError::from)?;
-        let _ = queue::update_progress(&conn, id, 0.0);
-        (item.video_id, item.status)
-    };
-
-    let (cancel_tx, cancel_rx) = watch::channel(false);
-    if !tasks.insert(id, cancel_tx) {
-        let conn = library.lock().await;
-        if let Err(e) = queue::mark_status(&conn, id, &previous_status) {
-            tracing::error!(error = %e, queue_id = id, "failed to roll back queue status");
+        tasks
+            .insert(id, &item.video_id, cancel_tx)
+            .map_err(start_refused_error)?;
+        if let Err(e) = queue::mark_status(&conn, id, "downloading") {
+            tasks.remove(id);
+            return Err(AppError::from(e));
         }
-        return Err(AppError::Other(
-            "yt-dlp の更新中はダウンロードを開始できません。完了を待ってからやり直してください。"
-                .into(),
-        ));
-    }
+        let _ = queue::update_progress(&conn, id, 0.0);
+        item.video_id
+    };
 
     crate::plugins::emit_event(
         &app,
@@ -149,4 +144,18 @@ pub async fn start_download(
     });
 
     Ok(())
+}
+
+fn start_refused_error(refused: StartRefused) -> AppError {
+    AppError::Other(
+        match refused {
+            StartRefused::BinarySwap => {
+                "yt-dlp の更新中はダウンロードを開始できません。完了を待ってからやり直してください。"
+            }
+            StartRefused::SameVideo => {
+                "同じ動画を別のジョブでダウンロード中です。終わってから開始してください。"
+            }
+        }
+        .into(),
+    )
 }

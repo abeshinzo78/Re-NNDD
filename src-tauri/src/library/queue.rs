@@ -77,7 +77,9 @@ pub fn mark_status(conn: &Connection, id: i64, status: &str) -> Result<usize, Li
     let now = now_unix_secs();
     let updated = match status {
         "downloading" => conn.execute(
-            "UPDATE download_queue SET status = ?1, started_at = COALESCE(started_at, ?2) \
+            "UPDATE download_queue SET status = ?1, started_at = COALESCE(started_at, ?2), \
+             finished_at = NULL, error_message = NULL, \
+             retry_count = retry_count + CASE WHEN status = 'error' THEN 1 ELSE 0 END \
              WHERE id = ?3",
             params![status, now, id],
         )?,
@@ -111,6 +113,13 @@ pub fn mark_error(conn: &Connection, id: i64, message: &str) -> Result<usize, Li
         params![message, now, id],
     )?;
     Ok(updated)
+}
+
+pub fn pause_interrupted(conn: &Connection) -> Result<usize, LibraryError> {
+    Ok(conn.execute(
+        "UPDATE download_queue SET status = 'paused' WHERE status = 'downloading'",
+        [],
+    )?)
 }
 
 pub fn cancel(conn: &Connection, id: i64) -> Result<usize, LibraryError> {
@@ -218,6 +227,53 @@ mod tests {
         assert_eq!(after.status, "error");
         assert_eq!(after.error_message.as_deref(), Some("boom"));
         assert!(after.finished_at.is_some());
+    }
+
+    #[test]
+    fn retrying_an_error_clears_the_previous_result_and_counts_the_retry() {
+        let conn = setup();
+        let item = enqueue(&conn, "sm9", None).unwrap();
+        mark_status(&conn, item.id, "downloading").unwrap();
+        let first_start = get_by_id(&conn, item.id).unwrap().unwrap().started_at;
+        mark_error(&conn, item.id, "boom").unwrap();
+
+        mark_status(&conn, item.id, "downloading").unwrap();
+        let after = get_by_id(&conn, item.id).unwrap().unwrap();
+        assert_eq!(after.status, "downloading");
+        assert!(after.error_message.is_none());
+        assert!(after.finished_at.is_none());
+        assert_eq!(after.retry_count, 1);
+        assert_eq!(after.started_at, first_start);
+    }
+
+    #[test]
+    fn resuming_a_paused_download_is_not_counted_as_a_retry() {
+        let conn = setup();
+        let item = enqueue(&conn, "sm9", None).unwrap();
+        mark_status(&conn, item.id, "paused").unwrap();
+        mark_status(&conn, item.id, "downloading").unwrap();
+        assert_eq!(get_by_id(&conn, item.id).unwrap().unwrap().retry_count, 0);
+    }
+
+    #[test]
+    fn pause_interrupted_only_touches_downloading_rows() {
+        let conn = setup();
+        let running = enqueue(&conn, "sm1", None).unwrap();
+        let pending = enqueue(&conn, "sm2", None).unwrap();
+        let done = enqueue(&conn, "sm3", None).unwrap();
+        mark_status(&conn, running.id, "downloading").unwrap();
+        update_progress(&conn, running.id, 0.4).unwrap();
+        mark_status(&conn, done.id, "done").unwrap();
+
+        assert_eq!(pause_interrupted(&conn).unwrap(), 1);
+        let paused = get_by_id(&conn, running.id).unwrap().unwrap();
+        assert_eq!(paused.status, "paused");
+        assert_eq!(paused.progress, 0.4);
+        assert_eq!(
+            get_by_id(&conn, pending.id).unwrap().unwrap().status,
+            "pending"
+        );
+        assert_eq!(get_by_id(&conn, done.id).unwrap().unwrap().status, "done");
     }
 
     #[test]
