@@ -6,6 +6,7 @@
   import type { Storyboard } from '$lib/api';
   import { cssUrl, storyboardFrameAt } from './storyboard';
   import { qualityLabel, rateLabel, uniqueLevelsByHeight } from './levels';
+  import { hasAbRange } from './abLoop';
 
   type Props = {
     video: HTMLVideoElement | null;
@@ -408,7 +409,7 @@
           title="区間リピート ON/OFF (L)"
           aria-label="区間リピート ON/OFF"
           aria-pressed={abLoop.enabled}
-          disabled={abLoop.in == null || abLoop.out == null}
+          disabled={!hasAbRange(abLoop)}
         >
           <svg class="ico small" viewBox="0 0 24 24" aria-hidden="true">
             <path

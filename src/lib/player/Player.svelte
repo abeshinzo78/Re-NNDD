@@ -10,6 +10,7 @@
   import { TauriHlsLoader } from './tauriHlsLoader';
   import { isWebKitEngine } from './niconiComments';
   import { pickBestLevelIndex } from './levels';
+  import { hasAbRange, withAbPoint } from './abLoop';
   import { canvasHasRenderedVideoPixels, containSize, screenshotFileName } from './screenshot';
   import type { PlayerComment } from './types';
   import { extractOnlineFrame, extractVideoFrame, type Storyboard } from '$lib/api';
@@ -771,14 +772,14 @@
   }
   function setAbIn() {
     if (!video) return;
-    abLoop = { ...abLoop, in: currentLogicalTime() };
+    abLoop = withAbPoint(abLoop, 'in', currentLogicalTime());
   }
   function setAbOut() {
     if (!video) return;
-    abLoop = { ...abLoop, out: currentLogicalTime() };
+    abLoop = withAbPoint(abLoop, 'out', currentLogicalTime());
   }
   function toggleAbLoop() {
-    if (abLoop.in == null || abLoop.out == null) return;
+    if (!hasAbRange(abLoop)) return;
     abLoop = { ...abLoop, enabled: !abLoop.enabled };
   }
   function clearAb() {
