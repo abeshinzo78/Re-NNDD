@@ -1,8 +1,6 @@
-export type VideoTag = {
-  name: string;
-  isLocked: boolean;
-  isCategory: boolean;
-};
+import type { VideoTagInfo } from '../api/watch';
+
+export type VideoTag = VideoTagInfo & { isCategory: boolean };
 
 export type WatchVideoMeta = {
   id: string;

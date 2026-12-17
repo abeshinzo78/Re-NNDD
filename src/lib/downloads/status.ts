@@ -1,26 +1,20 @@
 import type { DownloadStatus } from '$lib/api';
+import { pick } from '$lib/format';
 
 /** 「DL 開始」を押せる状態か */
 export function canStartDownload(s: DownloadStatus): boolean {
   return s === 'pending' || s === 'paused' || s === 'error';
 }
 
-export function downloadStatusLabel(s: DownloadStatus): string {
-  switch (s) {
-    case 'pending':
-      return '待機中';
-    case 'downloading':
-      return 'DL 中';
-    case 'done':
-      return '完了';
-    case 'error':
-      return 'エラー';
-    case 'paused':
-      return '一時停止';
-    default:
-      return s;
-  }
-}
+const STATUS_LABELS = {
+  pending: '待機中',
+  downloading: 'DL 中',
+  done: '完了',
+  error: 'エラー',
+  paused: '一時停止',
+};
+
+export const downloadStatusLabel = (s: DownloadStatus): string => pick(STATUS_LABELS, s, s);
 
 /** 進捗 (0〜1) をパーセントの整数にする */
 export function progressPercent(p: number): number {

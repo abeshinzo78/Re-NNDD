@@ -30,7 +30,7 @@
   import MylistAddButton from '$lib/MylistAddButton.svelte';
   import { thumbFallback } from '$lib/thumbnail';
   import { filterComments, listNgRules, subscribeNgRules, type NgRule } from '$lib/stores/ngRules';
-  import { addHistory } from '$lib/stores/history';
+  import { addOnlineHistory } from '$lib/stores/history';
   import { getBool, getStr, loadSettings } from '$lib/stores/settings.svelte';
   import { sanitizeDescriptionHtml } from '$lib/sanitize';
   import { miniPlayer } from '$lib/player/miniPlayerStore.svelte';
@@ -41,11 +41,13 @@
     isPipBusy,
     isPipPlayingHere,
     isPipPlayingOther,
+    openPipFromPage,
     openPipOnLeave,
     pollWhileHandingOff,
+    resumeAt,
     togglePipFor,
+    trackTime,
   } from '$lib/player/pipHandoff.svelte';
-  import { readResumePosition, writeResumePosition } from '$lib/player/resumePosition';
   import {
     advanceQueueAfter,
     computeDefaultLoop,
@@ -185,14 +187,7 @@
       payload = result;
       pending = false;
 
-      addHistory({
-        videoId: result.video.id,
-        title: result.video.title,
-        thumbnailUrl: result.video.thumbnailUrl,
-        uploaderName: result.owner?.nickname,
-        duration: result.video.duration,
-        viewCount: result.video.viewCount,
-      });
+      addOnlineHistory(result);
 
       if (result.nvComment) {
         commentsLoading = true;
@@ -278,42 +273,23 @@
     if (videoId) setQueueIndexByVideoId(videoId);
   });
 
-  function handleSeek(t: number) {
-    playerRef?.seek(t);
-  }
-
   function handleEnded() {
     positionSync.finished();
     const next = advanceQueueAfter(payload?.videoId ?? videoId);
     if (next) void goto(next);
   }
 
-  function getResumePosition(id: string, p?: PlaybackPayload): number {
-    const pipPos = miniPlayer.consumeReturnPosition(id);
-    if (pipPos > 0) return pipPos;
-    if (!getBool('playback.resume_enabled')) return 0;
-    const local = readResumePosition(id);
-    if (local > 0) return local;
-    if (p?.initialPlaybackSec && getBool('playback.sync_niconico_position')) {
-      return p.initialPlaybackSec;
-    }
-    return 0;
-  }
+  const getResumePosition = (id: string, p?: PlaybackPayload) =>
+    resumeAt(id, () =>
+      p?.initialPlaybackSec && getBool('playback.sync_niconico_position')
+        ? p.initialPlaybackSec
+        : 0,
+    );
 
   function handleTimeUpdate(time: number) {
     currentTime = time;
     positionSync.timeUpdate(time);
-    if (payload && time > 0) {
-      writeResumePosition(payload.video.id, time);
-    }
-    if (
-      payload &&
-      miniPlayer.active &&
-      !miniPlayer.audioOwned &&
-      miniPlayer.source?.videoId === payload.videoId
-    ) {
-      miniPlayer.setHandoffTime(time);
-    }
+    trackTime(time, payload?.video.id, payload?.videoId);
   }
 
   let dlPending = $state(false);
@@ -325,41 +301,27 @@
     const t = playerRef?.getCurrentTime() ?? currentTime ?? 0;
     const wasPlaying = vid != null && playerRef?.isPaused() === false && !vid.ended;
     const snapVideoId = payload.videoId;
-    const snapHlsUrl = payload.hlsUrl;
-    const snapTitle = payload.video.title;
-    const snapHref = page.url.pathname + (page.url.search ?? '');
-    if (snapVideoId) {
-      writeResumePosition(snapVideoId, t);
-    }
     positionSync.saveAt(t);
     positionSync.handOff();
-    miniPlayer.open({
+    return openPipFromPage({
       source: {
         kind: 'online',
         videoId: snapVideoId,
-        hlsUrl: snapHlsUrl,
+        hlsUrl: payload.hlsUrl,
         refreshHlsUrl: () => issueHlsUrl(snapVideoId),
         niconicoPosition: positionSyncInfoOf(payload),
       },
-      title: snapTitle,
+      title: payload.video.title,
+      t,
+      wasPlaying,
       comments: visibleComments,
       rawComments: comments,
-      resumePosition: t,
-      expandHref: snapHref,
       loop,
-      wasPlaying,
     });
-    return true;
-  }
-
-  function togglePip() {
-    togglePipFor(payload?.videoId ?? '', openPipForCurrentVideo);
   }
 
   let pipActiveForThis = $derived(isPipPlayingHere(payload?.videoId ?? ''));
   let pipActiveForOther = $derived(isPipPlayingOther(payload?.videoId ?? ''));
-  let pipExpandHref = $derived(miniPlayer.expandHref || '/');
-  let pipOtherTitle = $derived(miniPlayer.title || 'ミニプレイヤー');
 
   $effect(() => {
     if (pipActiveForThis && payload) {
@@ -499,7 +461,7 @@
               videoId={p.video.id}
               text="別の動画がミニプレイヤーで再生中"
             >
-              <div class="pip-other-title">{pipOtherTitle}</div>
+              <div class="pip-other-title">{miniPlayer.title || 'ミニプレイヤー'}</div>
               <div class="pip-actions">
                 <button
                   type="button"
@@ -511,7 +473,7 @@
                 </button>
                 <a
                   class="pip-link"
-                  href={pipExpandHref}
+                  href={miniPlayer.expandHref || '/'}
                   title="ミニプレイヤーで再生中の動画ページへ"
                 >
                   PiP の動画を開く
@@ -538,7 +500,7 @@
                 loop = v;
                 loopUserSet = true;
               }}
-              onTogglePip={togglePip}
+              onTogglePip={() => togglePipFor(payload?.videoId ?? '', openPipForCurrentVideo)}
               pipActive={false}
               forceAutoplay={shouldForceAutoplay(page.url, p.video.id)}
             />
@@ -571,7 +533,11 @@
           {#if commentsLoading}
             <div class="comment-loading">コメント取得中…</div>
           {/if}
-          <CommentList comments={visibleComments} {currentTime} onSeek={handleSeek} />
+          <CommentList
+            comments={visibleComments}
+            {currentTime}
+            onSeek={(t) => playerRef?.seek(t)}
+          />
         </div>
       </div>
     </div>

@@ -2,13 +2,7 @@ import { goto } from '$app/navigation';
 import { getStr, setSetting } from '$lib/stores/settings.svelte';
 import type { PluginCommand } from '$lib/plugins/types';
 
-export type BuiltinCommand = {
-  id: string;
-  title: string;
-  hint?: string;
-  keywords?: string[];
-  handler: () => void | Promise<void>;
-};
+export type BuiltinCommand = PluginCommand;
 
 let open = $state(false);
 
@@ -24,61 +18,23 @@ export function closePalette(): void {
   open = false;
 }
 
+const nav = (key: string, title: string, keywords: string[], path = `/${key}`): BuiltinCommand => ({
+  id: `app.nav.${key}`,
+  title,
+  keywords,
+  handler: () => goto(path),
+});
+
 export const BUILTIN_COMMANDS: BuiltinCommand[] = [
-  {
-    id: 'app.nav.home',
-    title: 'ホームへ移動',
-    keywords: ['home', 'top'],
-    handler: () => goto('/'),
-  },
-  {
-    id: 'app.nav.library',
-    title: 'ローカルライブラリへ移動',
-    keywords: ['library', 'local'],
-    handler: () => goto('/library'),
-  },
-  {
-    id: 'app.nav.ranking',
-    title: 'ランキングへ移動',
-    keywords: ['ranking'],
-    handler: () => goto('/ranking'),
-  },
-  {
-    id: 'app.nav.search',
-    title: '検索へ移動',
-    keywords: ['search'],
-    handler: () => goto('/search'),
-  },
-  {
-    id: 'app.nav.playlists',
-    title: 'プレイリストへ移動',
-    keywords: ['playlist'],
-    handler: () => goto('/playlists'),
-  },
-  {
-    id: 'app.nav.downloads',
-    title: 'ダウンロードへ移動',
-    keywords: ['download', 'dl'],
-    handler: () => goto('/downloads'),
-  },
-  {
-    id: 'app.nav.history',
-    title: '視聴履歴へ移動',
-    keywords: ['history'],
-    handler: () => goto('/history'),
-  },
-  {
-    id: 'app.nav.ng',
-    title: 'NG 管理へ移動',
-    keywords: ['ng', 'mute'],
-    handler: () => goto('/ng'),
-  },
-  {
-    id: 'app.nav.settings',
-    title: '設定へ移動',
-    keywords: ['settings', 'config', 'preferences'],
-    handler: () => goto('/settings'),
-  },
+  nav('home', 'ホームへ移動', ['home', 'top'], '/'),
+  nav('library', 'ローカルライブラリへ移動', ['library', 'local']),
+  nav('ranking', 'ランキングへ移動', ['ranking']),
+  nav('search', '検索へ移動', ['search']),
+  nav('playlists', 'プレイリストへ移動', ['playlist']),
+  nav('downloads', 'ダウンロードへ移動', ['download', 'dl']),
+  nav('history', '視聴履歴へ移動', ['history']),
+  nav('ng', 'NG 管理へ移動', ['ng', 'mute']),
+  nav('settings', '設定へ移動', ['settings', 'config', 'preferences']),
   {
     id: 'app.theme.toggle',
     title: 'テーマを切替 (ダーク ⇔ ニコニコクラシック)',
@@ -122,21 +78,20 @@ export function rankCommands(
   builtins: BuiltinCommand[],
   pluginCmds: (PluginCommand & { pluginId: string })[],
 ): CommandEntry[] {
+  const best = (title: string, other: number, keywords?: string[]) =>
+    Math.max(
+      scoreMatch(title, query),
+      other,
+      (keywords ?? []).reduce((a, k) => Math.max(a, scoreMatch(k, query)), 0),
+    );
   const scored: { entry: CommandEntry; score: number }[] = [];
   for (const b of builtins) {
-    const sTitle = scoreMatch(b.title, query);
-    const sId = scoreMatch(b.id, query);
-    const sKw = (b.keywords ?? []).reduce((a, k) => Math.max(a, scoreMatch(k, query)), 0);
-    const score = Math.max(sTitle, sId, sKw);
+    const score = best(b.title, scoreMatch(b.id, query), b.keywords);
     if (score > 0) scored.push({ entry: { ...b, source: 'builtin' }, score: score + 50 });
   }
   for (const p of pluginCmds) {
-    const sTitle = scoreMatch(p.title, query);
-    const sHint = p.hint ? scoreMatch(p.hint, query) : 0;
-    const sKw = (p.keywords ?? []).reduce((a, k) => Math.max(a, scoreMatch(k, query)), 0);
-    const score = Math.max(sTitle, sHint, sKw);
+    const score = best(p.title, p.hint ? scoreMatch(p.hint, query) : 0, p.keywords);
     if (score > 0) scored.push({ entry: { ...p, source: 'plugin' }, score });
   }
-  scored.sort((a, b) => b.score - a.score);
-  return scored.map((s) => s.entry);
+  return scored.sort((a, b) => b.score - a.score).map((s) => s.entry);
 }

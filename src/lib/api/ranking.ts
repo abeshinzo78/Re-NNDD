@@ -1,11 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { RankingItem } from '../nicoran';
+import type { Paged } from './owner';
 
-export type ShortRankingResponse = {
-  items: RankingItem[];
-  totalCount: number;
-  hasNext: boolean;
-};
+export type ShortRankingResponse = Paged<RankingItem> & { hasNext: boolean };
 
 export type ShortRankingParams = {
   sortKey: string;
@@ -14,8 +11,5 @@ export type ShortRankingParams = {
   pageSize: number;
 };
 
-export async function searchShortRanking(
-  params: ShortRankingParams,
-): Promise<ShortRankingResponse> {
-  return invoke<ShortRankingResponse>('search_short_ranking', params);
-}
+export const searchShortRanking = async (params: ShortRankingParams) =>
+  invoke<ShortRankingResponse>('search_short_ranking', params);

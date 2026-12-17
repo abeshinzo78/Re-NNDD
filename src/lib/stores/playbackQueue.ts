@@ -67,34 +67,30 @@ export function clearQueue(): void {
   writeQueue(null);
 }
 
+export const queueIndexOf = (q: PlaybackQueue, videoId: string) =>
+  q.items.findIndex((it) => it.videoId === videoId);
+
 export function setQueueIndexByVideoId(videoId: string): PlaybackQueue | null {
   const q = getQueue();
   if (!q) return null;
-  const idx = q.items.findIndex((it) => it.videoId === videoId);
-  if (idx < 0) return q;
-  if (idx === q.index) return q;
-  q.index = idx;
-  writeQueue(q);
+  const idx = queueIndexOf(q, videoId);
+  if (idx >= 0 && idx !== q.index) {
+    q.index = idx;
+    writeQueue(q);
+  }
   return q;
 }
 
-export function advanceQueue(): PlaybackQueueItem | null {
+function stepQueue(d: 1 | -1): PlaybackQueueItem | null {
   const q = getQueue();
-  if (!q) return null;
-  if (q.index + 1 >= q.items.length) return null;
-  q.index += 1;
+  if (!q || (d > 0 ? q.index + 1 >= q.items.length : q.index <= 0)) return null;
+  q.index += d;
   writeQueue(q);
   return q.items[q.index] ?? null;
 }
 
-export function rewindQueue(): PlaybackQueueItem | null {
-  const q = getQueue();
-  if (!q) return null;
-  if (q.index <= 0) return null;
-  q.index -= 1;
-  writeQueue(q);
-  return q.items[q.index] ?? null;
-}
+export const advanceQueue = () => stepQueue(1);
+export const rewindQueue = () => stepQueue(-1);
 
 export function itemHref(item: PlaybackQueueItem, withQueueContext = true): string {
   const base = item.source === 'local' ? `/library/${item.videoId}` : `/video/${item.videoId}`;
@@ -103,8 +99,6 @@ export function itemHref(item: PlaybackQueueItem, withQueueContext = true): stri
 
 export function hasNextInQueue(videoId: string): boolean {
   const q = getQueue();
-  if (!q) return false;
-  const idx = q.items.findIndex((it) => it.videoId === videoId);
-  if (idx < 0) return false;
-  return idx + 1 < q.items.length;
+  const idx = q ? queueIndexOf(q, videoId) : -1;
+  return idx >= 0 && idx + 1 < q!.items.length;
 }

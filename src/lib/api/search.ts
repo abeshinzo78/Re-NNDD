@@ -82,13 +82,7 @@ export type SearchResponse = {
 
 export type SearchEngine = 'snapshot' | 'nvapi';
 
-export async function searchVideosOnline(
-  query: SearchQuery,
-  engine: SearchEngine = 'snapshot',
-): Promise<SearchResponse> {
-  return invoke<SearchResponse>('search_videos_online', { query, engine });
-}
-
-export async function fetchSearchSuggestions(query: string): Promise<string[]> {
-  return invoke<string[]>('fetch_search_suggestions', { query });
-}
+export const searchVideosOnline = async (query: SearchQuery, engine: SearchEngine = 'snapshot') =>
+  invoke<SearchResponse>('search_videos_online', { query, engine });
+export const fetchSearchSuggestions = async (query: string) =>
+  invoke<string[]>('fetch_search_suggestions', { query });

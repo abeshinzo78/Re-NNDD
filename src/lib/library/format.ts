@@ -1,5 +1,5 @@
 import type { UploaderInfo } from '$lib/api';
-import { formatNumber } from '$lib/format';
+import { formatNumber, YMD } from '$lib/format';
 
 /** 同じタグの重複を除く (順序は最初の出現順) */
 export function uniqueTags(tags: string[]): string[] {
@@ -9,8 +9,7 @@ export function uniqueTags(tags: string[]): string[] {
 /** UNIX 秒を YYYY/MM/DD 形式で表示する。値が無ければ空文字 */
 export function relativeDate(unix: number | null): string {
   if (!unix) return '';
-  const d = new Date(unix * 1000);
-  return d.toLocaleDateString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  return new Date(unix * 1000).toLocaleDateString('ja-JP', YMD);
 }
 
 /** "1920x1080" を "1080p" のような短い表記にする */

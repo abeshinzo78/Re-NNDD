@@ -1,4 +1,5 @@
 import type { LibraryQueryParams } from '$lib/api';
+import { readJson, storage, writeJsonSafe } from './localStorageJson';
 import { isOnlineSortBy, type SmartPlaylistFilter } from './smartPlaylists';
 
 export type LibrarySearchMode = 'videos' | 'comments';
@@ -310,27 +311,8 @@ export function normalizeLibraryFilter(raw: unknown): LibraryFilterState {
   };
 }
 
-export function loadLibraryFilter(): LibraryFilterState {
-  if (typeof sessionStorage === 'undefined') return { ...DEFAULT_LIBRARY_FILTER };
-  try {
-    const raw = sessionStorage.getItem(KEY);
-    if (!raw) return { ...DEFAULT_LIBRARY_FILTER };
-    return normalizeLibraryFilter(JSON.parse(raw));
-  } catch {
-    return { ...DEFAULT_LIBRARY_FILTER };
-  }
-}
-
-export function saveLibraryFilter(state: LibraryFilterState): void {
-  if (typeof sessionStorage === 'undefined') return;
-  try {
-    sessionStorage.setItem(KEY, JSON.stringify(state));
-  } catch {
-    // quota / serialization error — 検索条件は捨てても致命的ではない
-  }
-}
-
-export function clearLibraryFilter(): void {
-  if (typeof sessionStorage === 'undefined') return;
-  sessionStorage.removeItem(KEY);
-}
+export const loadLibraryFilter = (): LibraryFilterState =>
+  readJson(KEY, () => ({ ...DEFAULT_LIBRARY_FILTER }), normalizeLibraryFilter, true);
+export const saveLibraryFilter = (state: LibraryFilterState): void =>
+  void writeJsonSafe(KEY, state, true);
+export const clearLibraryFilter = (): void => storage(true)?.removeItem(KEY);

@@ -1,44 +1,31 @@
 const VOLUME_KEY = 'player.lastVolume.v1';
 const MUTED_KEY = 'player.lastMuted.v1';
 
-export function readSavedVolume(): number | null {
-  if (typeof window === 'undefined') return null;
+function safe<T>(fallback: T, fn: () => T): T {
+  if (typeof window === 'undefined') return fallback;
   try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+}
+
+const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
+
+export const readSavedVolume = (): number | null =>
+  safe(null, () => {
     const raw = localStorage.getItem(VOLUME_KEY);
-    if (raw == null) return null;
     const n = Number(raw);
-    if (!Number.isFinite(n)) return null;
-    return Math.max(0, Math.min(1, n));
-  } catch {
-    return null;
-  }
-}
+    return raw == null || !Number.isFinite(n) ? null : clamp01(n);
+  });
 
-export function saveVolume(v: number): void {
-  if (typeof window === 'undefined') return;
-  if (!Number.isFinite(v)) return;
-  const clamped = Math.max(0, Math.min(1, v));
-  try {
-    localStorage.setItem(VOLUME_KEY, String(clamped));
-  } catch {
-    /* ignore quota errors */
-  }
-}
+export const saveVolume = (v: number): void =>
+  Number.isFinite(v)
+    ? safe(undefined, () => localStorage.setItem(VOLUME_KEY, String(clamp01(v))))
+    : undefined;
 
-export function readSavedMuted(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return localStorage.getItem(MUTED_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
+export const readSavedMuted = (): boolean =>
+  safe(false, () => localStorage.getItem(MUTED_KEY) === 'true');
 
-export function saveMuted(m: boolean): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(MUTED_KEY, m ? 'true' : 'false');
-  } catch {
-    /* ignore quota errors */
-  }
-}
+export const saveMuted = (m: boolean): void =>
+  safe(undefined, () => localStorage.setItem(MUTED_KEY, m ? 'true' : 'false'));

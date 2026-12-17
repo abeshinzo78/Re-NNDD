@@ -25,9 +25,15 @@
     preparePlayback,
     prepareLocalPlayback,
   } from '$lib/api';
-  import { advanceQueue, getQueue, hasNextInQueue, itemHref } from '$lib/stores/playbackQueue';
+  import {
+    advanceQueue,
+    getQueue,
+    hasNextInQueue,
+    itemHref,
+    queueIndexOf,
+  } from '$lib/stores/playbackQueue';
   import { filterComments, listNgRules, subscribeNgRules, type NgRule } from '$lib/stores/ngRules';
-  import { addHistory } from '$lib/stores/history';
+  import { addLocalHistory, addOnlineHistory } from '$lib/stores/history';
 
   type PlayerRef = {
     getVideo: () => HTMLVideoElement | null;
@@ -66,13 +72,15 @@
     }
   });
 
+  function keepResume(t: number) {
+    const id = miniPlayer.source?.videoId;
+    if (id && t > 0) writeResumePosition(id, t);
+  }
+
   function saveResume() {
     const t = playerRef?.getCurrentTime() ?? currentTime;
     positionSync.saveAt(t);
-    const id = miniPlayer.source?.videoId;
-    if (id && Number.isFinite(t) && t > 0) {
-      writeResumePosition(id, t);
-    }
+    if (Number.isFinite(t)) keepResume(t);
   }
 
   function expand() {
@@ -122,7 +130,7 @@
     if (!q) return;
     const currentId = miniPlayer.source?.videoId;
     if (!currentId) return;
-    const idx = q.items.findIndex((it) => it.videoId === currentId);
+    const idx = queueIndexOf(q, currentId);
     if (idx < 0) return;
     const nxt = q.items[idx + 1];
     if (!nxt) return;
@@ -158,14 +166,7 @@
           resumePosition,
           loop: nextItemLoop(nxt.videoId),
         });
-        addHistory({
-          videoId: result.video.id,
-          title: result.video.title,
-          thumbnailUrl: result.video.thumbnailUrl,
-          uploaderName: result.owner?.nickname,
-          duration: result.video.duration,
-          viewCount: result.video.viewCount,
-        });
+        addOnlineHistory(result);
       } else {
         const result = await prepareLocalPlayback(nxt.videoId);
         if (staleSnapshot(currentId, nxt.videoId, idx)) return;
@@ -193,15 +194,7 @@
           resumePosition,
           loop: nextItemLoop(nxt.videoId),
         });
-        addHistory({
-          videoId: result.videoId,
-          title: result.title,
-          thumbnailUrl: result.thumbnailUrl ?? undefined,
-          uploaderName: result.uploaderName ?? undefined,
-          duration: result.durationSec,
-          viewCount: result.viewCount ?? undefined,
-          source: 'local',
-        });
+        addLocalHistory(result);
       }
       advanceQueue();
     } catch (e) {
@@ -234,10 +227,7 @@
     currentTime = t;
     miniPlayer.setCurrentTime(t);
     positionSync.timeUpdate(t);
-    const id = miniPlayer.source?.videoId;
-    if (id && t > 0) {
-      writeResumePosition(id, t);
-    }
+    keepResume(t);
   }
 
   function handleReadyForAudio() {
@@ -326,26 +316,43 @@
     scheduleHide();
   }
 
-  let dragStart: { x: number; y: number; gx: number; gy: number; pid: number } | null = null;
+  type Gesture = { x: number; y: number; w: number; gx: number; gy: number; pid: number };
+  let dragStart: Gesture | null = null;
+  let resizeStart: Gesture | null = null;
+
+  function grab(e: PointerEvent): Gesture {
+    const g = miniPlayer.geometry;
+    const s = { x: e.clientX, y: e.clientY, w: g.width, gx: g.x, gy: g.y, pid: e.pointerId };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    return s;
+  }
+
+  function release(e: PointerEvent): null {
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
+  const live = (on: boolean, s: Gesture | null, e: PointerEvent): s is Gesture =>
+    on && !!s && e.pointerId === s.pid;
+
+  const snapNow = () =>
+    miniPlayer.setGeometry(
+      snapGeometry(miniPlayer.geometry, window.innerWidth, window.innerHeight),
+    );
 
   function onDragPointerDown(e: PointerEvent) {
-    const target = e.target as HTMLElement;
-    if (target.closest('.no-drag')) return;
-    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('.no-drag') || e.button !== 0) return;
     e.preventDefault();
     isDragging = true;
-    dragStart = {
-      x: e.clientX,
-      y: e.clientY,
-      gx: miniPlayer.geometry.x,
-      gy: miniPlayer.geometry.y,
-      pid: e.pointerId,
-    };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragStart = grab(e);
   }
 
   function onDragPointerMove(e: PointerEvent) {
-    if (!isDragging || !dragStart || e.pointerId !== dragStart.pid) return;
+    if (!live(isDragging, dragStart, e)) return;
     miniPlayer.setGeometry(
       draggedGeometry(
         dragStart,
@@ -359,62 +366,33 @@
   }
 
   function onDragPointerUp(e: PointerEvent) {
-    if (!isDragging || !dragStart || e.pointerId !== dragStart.pid) return;
+    if (!live(isDragging, dragStart, e)) return;
     isDragging = false;
-    try {
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-    dragStart = null;
-    const snapped = snapGeometry(miniPlayer.geometry, window.innerWidth, window.innerHeight);
-    miniPlayer.setGeometry(snapped);
+    dragStart = release(e);
+    snapNow();
     scheduleHide();
   }
-
-  let resizeStart: {
-    x: number;
-    y: number;
-    w: number;
-    gx: number;
-    gy: number;
-    pid: number;
-  } | null = null;
 
   function onResizePointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     isResizing = true;
-    resizeStart = {
-      x: e.clientX,
-      y: e.clientY,
-      w: miniPlayer.geometry.width,
-      gx: miniPlayer.geometry.x,
-      gy: miniPlayer.geometry.y,
-      pid: e.pointerId,
-    };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    resizeStart = grab(e);
   }
 
   function onResizePointerMove(e: PointerEvent) {
-    if (!isResizing || !resizeStart || e.pointerId !== resizeStart.pid) return;
+    if (!live(isResizing, resizeStart, e)) return;
     miniPlayer.setGeometry(
       resizedGeometry(resizeStart, e.clientX, e.clientY, window.innerWidth, window.innerHeight),
     );
   }
 
   function onResizePointerUp(e: PointerEvent) {
-    if (!isResizing || !resizeStart || e.pointerId !== resizeStart.pid) return;
+    if (!live(isResizing, resizeStart, e)) return;
     isResizing = false;
-    try {
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-    resizeStart = null;
-    const snapped = snapGeometry(miniPlayer.geometry, window.innerWidth, window.innerHeight);
-    miniPlayer.setGeometry(snapped);
+    resizeStart = release(e);
+    snapNow();
   }
 
   function onWindowResize() {

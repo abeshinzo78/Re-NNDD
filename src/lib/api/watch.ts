@@ -1,52 +1,22 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { NvCommentSetup, PlaybackPayload, PlayerComment } from '../player/types';
+import type { NiconicoNgItemLike } from '../stores/ngRules';
+import type { UserVideoItem } from './owner';
 
-export async function preparePlayback(videoId: string): Promise<PlaybackPayload> {
-  return invoke<PlaybackPayload>('prepare_playback', { videoId });
-}
+export const preparePlayback = async (videoId: string) =>
+  invoke<PlaybackPayload>('prepare_playback', { videoId });
+export const fetchVideoComments = async (nvComment: NvCommentSetup) =>
+  invoke<PlayerComment[]>('fetch_video_comments', { nvComment });
+export const issueHlsUrl = async (videoId: string) => invoke<string>('issue_hls_url', { videoId });
 
-export async function fetchVideoComments(nvComment: NvCommentSetup): Promise<PlayerComment[]> {
-  return invoke<PlayerComment[]>('fetch_video_comments', { nvComment });
-}
+export type RelatedVideoItem = Partial<UserVideoItem>;
 
-export async function issueHlsUrl(videoId: string): Promise<string> {
-  return invoke<string>('issue_hls_url', { videoId });
-}
-
-export type RelatedVideoItem = {
-  contentId?: string;
-  title?: string;
-  viewCounter?: number;
-  commentCounter?: number;
-  mylistCounter?: number;
-  lengthSeconds?: number;
-  thumbnailUrl?: string;
-  startTime?: string;
-  userId?: number;
-  channelId?: number;
-};
-
-export async function fetchRecommendedVideos(
-  videoId: string,
-  limit?: number,
-): Promise<RelatedVideoItem[]> {
-  return invoke<RelatedVideoItem[]>('fetch_related_videos', { videoId, limit });
-}
-
-export async function recordWatchView(
-  videoId: string,
-  actionTrackId: string,
-  isGuest?: boolean,
-): Promise<void> {
-  await invoke('record_watch_view', { videoId, actionTrackId, isGuest: isGuest ?? null });
-}
-
-export async function saveNiconicoPlaybackPosition(
-  videoId: string,
-  seconds: number,
-): Promise<void> {
-  await invoke('save_niconico_playback_position', { videoId, seconds });
-}
+export const fetchRecommendedVideos = async (videoId: string, limit?: number) =>
+  invoke<RelatedVideoItem[]>('fetch_related_videos', { videoId, limit });
+export const recordWatchView = async (videoId: string, actionTrackId: string, isGuest?: boolean) =>
+  void (await invoke('record_watch_view', { videoId, actionTrackId, isGuest: isGuest ?? null }));
+export const saveNiconicoPlaybackPosition = async (videoId: string, seconds: number) =>
+  void (await invoke('save_niconico_playback_position', { videoId, seconds }));
 
 export type Storyboard = {
   thumbnailWidth: number;
@@ -58,32 +28,26 @@ export type Storyboard = {
   expireTime?: string;
 };
 
-export async function fetchStoryboard(
+export const fetchStoryboard = async (
   videoId: string,
   accessRightKey?: string,
   actionTrackId?: string,
-): Promise<Storyboard | null> {
-  return invoke<Storyboard | null>('fetch_storyboard', {
+) =>
+  invoke<Storyboard | null>('fetch_storyboard', {
     videoId,
     accessRightKey: accessRightKey || null,
     actionTrackId: actionTrackId || null,
   });
-}
 
-export type NiconicoNgItem = {
-  type: string;
-  source: string;
-  registeredAt?: string;
-};
+export type NiconicoNgItem = NiconicoNgItemLike & { registeredAt?: string };
 
 export type NiconicoNgList = {
   revision?: number;
   items: NiconicoNgItem[];
 };
 
-export async function fetchNiconicoNgSettings(): Promise<NiconicoNgList> {
-  return invoke<NiconicoNgList>('fetch_niconico_ng_settings');
-}
+export const fetchNiconicoNgSettings = async () =>
+  invoke<NiconicoNgList>('fetch_niconico_ng_settings');
 
 export type ContentsTreeVideo = {
   id: string;
@@ -102,40 +66,27 @@ export type ContentsTree = {
   children: ContentsTreeVideo[];
 };
 
-export async function fetchContentsTree(videoId: string): Promise<ContentsTree> {
-  return invoke<ContentsTree>('fetch_contents_tree', { videoId });
-}
+export const fetchContentsTree = async (videoId: string) =>
+  invoke<ContentsTree>('fetch_contents_tree', { videoId });
 
 export type VideoTagInfo = {
   name: string;
   isLocked: boolean;
 };
 
-export async function fetchVideoTags(videoId: string): Promise<VideoTagInfo[]> {
-  return invoke<VideoTagInfo[]>('fetch_video_tags', { videoId });
-}
-
-export async function fetchWatchHtml(videoId: string): Promise<string> {
-  return invoke<string>('fetch_watch_html', { videoId });
-}
+export const fetchVideoTags = async (videoId: string) =>
+  invoke<VideoTagInfo[]>('fetch_video_tags', { videoId });
+export const fetchWatchHtml = async (videoId: string) =>
+  invoke<string>('fetch_watch_html', { videoId });
 
 export type VideoInfoSummary = {
   tags: VideoTagInfo[];
   genre: string | null;
 };
 
-export async function fetchVideoInfo(videoId: string): Promise<VideoInfoSummary> {
-  return invoke<VideoInfoSummary>('fetch_video_info', { videoId });
-}
-
-export async function fetchHlsResource(
-  url: string,
-  rangeStart?: number,
-  rangeEnd?: number,
-): Promise<ArrayBuffer> {
-  return invoke<ArrayBuffer>('fetch_hls_resource', { url, rangeStart, rangeEnd });
-}
-
-export async function extractOnlineFrame(hlsUrl: string, seekSec: number): Promise<string | null> {
-  return invoke<string | null>('extract_online_frame', { hlsUrl, seekSec });
-}
+export const fetchVideoInfo = async (videoId: string) =>
+  invoke<VideoInfoSummary>('fetch_video_info', { videoId });
+export const fetchHlsResource = async (url: string, rangeStart?: number, rangeEnd?: number) =>
+  invoke<ArrayBuffer>('fetch_hls_resource', { url, rangeStart, rangeEnd });
+export const extractOnlineFrame = async (hlsUrl: string, seekSec: number) =>
+  invoke<string | null>('extract_online_frame', { hlsUrl, seekSec });

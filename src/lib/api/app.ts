@@ -1,20 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export async function getAppVersion(): Promise<string> {
-  return invoke<string>('get_app_version');
-}
-
-export async function getSettings(): Promise<Record<string, string>> {
-  return invoke<Record<string, string>>('get_settings');
-}
-
-export async function setSettingRaw(key: string, value: string): Promise<void> {
-  await invoke('set_setting', { key, value });
-}
-
-export async function deleteSettingRaw(key: string): Promise<void> {
-  await invoke('delete_setting', { key });
-}
+export const getAppVersion = async () => invoke<string>('get_app_version');
+export const getSettings = async () => invoke<Record<string, string>>('get_settings');
+export const setSettingRaw = async (key: string, value: string) =>
+  void (await invoke('set_setting', { key, value }));
+export const deleteSettingRaw = async (key: string) =>
+  void (await invoke('delete_setting', { key }));
 
 export type BinarySource = 'managed' | 'bundled' | 'sidecar' | 'system_path' | 'not_found';
 
@@ -37,6 +28,4 @@ export type AppInfo = {
   libraryVideosSizeBytes: number;
 };
 
-export async function getAppInfo(): Promise<AppInfo> {
-  return invoke<AppInfo>('get_app_info');
-}
+export const getAppInfo = async () => invoke<AppInfo>('get_app_info');

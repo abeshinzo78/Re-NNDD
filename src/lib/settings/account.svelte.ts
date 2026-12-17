@@ -66,6 +66,18 @@ export class AccountController {
     this.#notify = notify;
   }
 
+  async #run(flag: 'pending' | 'loginWindowOpen', clear: boolean, fn: () => Promise<void>) {
+    this[flag] = true;
+    if (clear) this.#notify(null);
+    try {
+      await fn();
+    } catch (e) {
+      this.#notify({ kind: 'error', text: String(e) });
+    } finally {
+      this[flag] = false;
+    }
+  }
+
   async refreshAccount() {
     this.checking = true;
     try {
@@ -91,9 +103,7 @@ export class AccountController {
   }
 
   async loginWithBrowser() {
-    this.loginWindowOpen = true;
-    this.#notify(null);
-    try {
+    await this.#run('loginWindowOpen', true, async () => {
       const result = await openLoginWindow();
       switch (result.kind) {
         case 'success':
@@ -112,20 +122,14 @@ export class AccountController {
           break;
       }
       await this.refresh();
-    } catch (e) {
-      this.#notify({ kind: 'error', text: String(e) });
-    } finally {
-      this.loginWindowOpen = false;
-    }
+    });
   }
 
   async loginWithPassword(event: Event) {
     event.preventDefault();
     if (!this.email || !this.password) return;
-    this.pending = true;
-    this.#notify(null);
-    this.mfaRequired = false;
-    try {
+    await this.#run('pending', true, async () => {
+      this.mfaRequired = false;
       const result = await loginPassword(this.email, this.password);
       if (result.kind === 'mfa') {
         this.mfaRequired = true;
@@ -143,20 +147,14 @@ export class AccountController {
         if (result.kind === 'success') this.password = '';
         await this.refresh();
       }
-    } catch (e) {
-      this.#notify({ kind: 'error', text: String(e) });
-    } finally {
-      this.pending = false;
-    }
+    });
   }
 
   async submitMfa(event: Event) {
     event.preventDefault();
     if (!this.otpCode.trim() || !this.mfaSession) return;
-    this.pending = true;
-    this.#notify(null);
-    try {
-      const result = await loginMfa(this.mfaSession, this.otpCode.trim());
+    await this.#run('pending', true, async () => {
+      const result = await loginMfa(this.mfaSession!, this.otpCode.trim());
       if (result.kind === 'mfa') {
         this.#notify({ kind: 'error', text: '認証コードが正しくありません。再試行してください。' });
       } else {
@@ -169,43 +167,28 @@ export class AccountController {
         }
         await this.refresh();
       }
-    } catch (e) {
-      this.#notify({ kind: 'error', text: String(e) });
-    } finally {
-      this.pending = false;
-    }
+    });
   }
 
   async logout() {
-    this.pending = true;
-    try {
+    await this.#run('pending', false, async () => {
       await clearSessionCookie();
       this.#notify({ kind: 'ok', text: 'ログアウトしました。' });
       this.email = '';
       this.password = '';
       this.cookie = '';
       await this.refresh();
-    } catch (e) {
-      this.#notify({ kind: 'error', text: String(e) });
-    } finally {
-      this.pending = false;
-    }
+    });
   }
 
   async submitCookie(event: Event) {
     event.preventDefault();
     if (!this.cookie.trim()) return;
-    this.pending = true;
-    this.#notify(null);
-    try {
+    await this.#run('pending', true, async () => {
       await saveSessionCookie(this.cookie.trim());
       this.#notify({ kind: 'ok', text: 'Cookie を保存しました。' });
       this.cookie = '';
       await this.refresh();
-    } catch (e) {
-      this.#notify({ kind: 'error', text: String(e) });
-    } finally {
-      this.pending = false;
-    }
+    });
   }
 }

@@ -71,6 +71,22 @@ describe('readJson', () => {
     vi.stubGlobal('localStorage', undefined);
     expect(readJson(KEY, () => 'ssr')).toBe('ssr');
   });
+
+  test('falls back (does not throw) when accessing localStorage itself throws', () => {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('denied', 'SecurityError');
+      },
+    });
+    try {
+      expect(readJson(KEY, () => 'blocked')).toBe('blocked');
+      expect(writeJsonSafe(KEY, { a: 1 })).toBe(false);
+    } finally {
+      if (desc) Object.defineProperty(globalThis, 'localStorage', desc);
+    }
+  });
 });
 
 describe('writeJson', () => {

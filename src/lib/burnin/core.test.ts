@@ -27,20 +27,13 @@ function fakeNico(timeline: Record<number, unknown[]>) {
 const recordingSink = (closeAt = Infinity) => {
   const calls: Array<{ kind: 'frame' | 'empty'; index: number }> = [];
   let n = 0;
-  const sink: FrameSink = {
-    async frame(index) {
-      if (n >= closeAt) return false;
-      n++;
-      calls.push({ kind: 'frame', index });
-      return true;
-    },
-    async empty(index) {
-      if (n >= closeAt) return false;
-      n++;
-      calls.push({ kind: 'empty', index });
-      return true;
-    },
+  const record = (kind: 'frame' | 'empty') => async (index: number) => {
+    if (n >= closeAt) return false;
+    n++;
+    calls.push({ kind, index });
+    return true;
   };
+  const sink: FrameSink = { frame: record('frame'), empty: record('empty') };
   return { sink, calls };
 };
 

@@ -95,14 +95,9 @@
     (id) => fetchSeriesVideos(id, 1, 100),
   );
 
-  function loadMylists() {
+  function loadTab(tab: { load: () => Promise<unknown> }) {
     if (!userId || kind === 'channel') return;
-    void mylistTab.load();
-  }
-
-  function loadSeries() {
-    if (!userId || kind === 'channel') return;
-    void seriesTab.load();
+    void tab.load();
   }
 
   $effect(() => {
@@ -114,13 +109,13 @@
 
   $effect(() => {
     if (activeTab === 'mylists' && mylistTab.loadedFor !== userId && !mylistTab.loading) {
-      loadMylists();
+      loadTab(mylistTab);
     }
   });
 
   $effect(() => {
     if (activeTab === 'series' && seriesTab.loadedFor !== userId && !seriesTab.loading) {
-      loadSeries();
+      loadTab(seriesTab);
     }
   });
 

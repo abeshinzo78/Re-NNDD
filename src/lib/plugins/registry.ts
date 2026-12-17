@@ -18,104 +18,62 @@ const commandsByPlugin: Bucket<PluginCommand> = new SvelteMap();
 
 const pagesByPlugin: SvelteMap<string, SvelteMap<string, PluginPageRenderer>> = new SvelteMap();
 
-function flatten<T>(b: Bucket<T>): T[] {
-  const out: T[] = [];
-  for (const arr of b.values()) out.push(...arr);
-  return out;
-}
+const ALL = [
+  navByPlugin,
+  settingsByPlugin,
+  itemActionsByPlugin,
+  playerActionsByPlugin,
+  commandsByPlugin,
+  pagesByPlugin,
+];
 
-function addTo<T>(b: Bucket<T>, pluginId: string, item: T): void {
-  const prev = b.get(pluginId) ?? [];
-  b.set(pluginId, [...prev, item]);
-}
+const flatten = <T>(b: Bucket<T>): T[] => [...b.values()].flat();
 
-export function addNav(pluginId: string, entry: PluginNavEntry): void {
+const addTo = <T>(b: Bucket<T>, pluginId: string, item: T): void =>
+  void b.set(pluginId, [...(b.get(pluginId) ?? []), item]);
+
+const pageKey = (subpath: string) => subpath.replace(/^\/+/, '');
+
+export const addNav = (pluginId: string, entry: PluginNavEntry) =>
   addTo(navByPlugin, pluginId, entry);
-}
-export function addSetting(pluginId: string, def: PluginSettingDef): void {
+export const addSetting = (pluginId: string, def: PluginSettingDef) =>
   addTo(settingsByPlugin, pluginId, def);
-}
-export function addItemAction(pluginId: string, action: PluginItemAction): void {
+export const addItemAction = (pluginId: string, action: PluginItemAction) =>
   addTo(itemActionsByPlugin, pluginId, action);
-}
-export function addPlayerAction(pluginId: string, action: PluginPlayerAction): void {
+export const addPlayerAction = (pluginId: string, action: PluginPlayerAction) =>
   addTo(playerActionsByPlugin, pluginId, action);
-}
-export function addCommand(pluginId: string, cmd: PluginCommand): void {
-  const prev = commandsByPlugin.get(pluginId) ?? [];
-  const filtered = prev.filter((c) => c.id !== cmd.id);
-  commandsByPlugin.set(pluginId, [...filtered, cmd]);
-}
+export const addCommand = (pluginId: string, cmd: PluginCommand) =>
+  void commandsByPlugin.set(pluginId, [
+    ...(commandsByPlugin.get(pluginId) ?? []).filter((c) => c.id !== cmd.id),
+    cmd,
+  ]);
 export function addPage(pluginId: string, subpath: string, render: PluginPageRenderer): void {
-  const key = subpath.replace(/^\/+/, '');
   let inner = pagesByPlugin.get(pluginId);
-  if (!inner) {
-    inner = new SvelteMap();
-    pagesByPlugin.set(pluginId, inner);
-  }
-  inner.set(key, render);
+  if (!inner) pagesByPlugin.set(pluginId, (inner = new SvelteMap()));
+  inner.set(pageKey(subpath), render);
 }
 
-export function removeAllByPlugin(pluginId: string): void {
-  navByPlugin.delete(pluginId);
-  settingsByPlugin.delete(pluginId);
-  itemActionsByPlugin.delete(pluginId);
-  playerActionsByPlugin.delete(pluginId);
-  commandsByPlugin.delete(pluginId);
-  pagesByPlugin.delete(pluginId);
-}
+export const removeAllByPlugin = (pluginId: string): void => ALL.forEach((m) => m.delete(pluginId));
+export const clearAll = (): void => ALL.forEach((m) => m.clear());
 
-export function clearAll(): void {
-  navByPlugin.clear();
-  settingsByPlugin.clear();
-  itemActionsByPlugin.clear();
-  playerActionsByPlugin.clear();
-  commandsByPlugin.clear();
-  pagesByPlugin.clear();
-}
-
-export function pluginNavEntries(): PluginNavEntry[] {
-  return flatten(navByPlugin);
-}
-export function pluginSettingDefs(): PluginSettingDef[] {
-  return flatten(settingsByPlugin);
-}
-export function pluginItemActions(): PluginItemAction[] {
-  return flatten(itemActionsByPlugin);
-}
-export function pluginPlayerActions(): PluginPlayerAction[] {
-  return flatten(playerActionsByPlugin);
-}
-export function pluginCommands(): (PluginCommand & { pluginId: string })[] {
-  const out: (PluginCommand & { pluginId: string })[] = [];
-  for (const [pid, arr] of commandsByPlugin.entries()) {
-    for (const c of arr) out.push({ ...c, pluginId: pid });
-  }
-  return out;
-}
+export const pluginNavEntries = () => flatten(navByPlugin);
+export const pluginSettingDefs = () => flatten(settingsByPlugin);
+export const pluginItemActions = () => flatten(itemActionsByPlugin);
+export const pluginPlayerActions = () => flatten(playerActionsByPlugin);
+export const pluginCommands = (): (PluginCommand & { pluginId: string })[] =>
+  [...commandsByPlugin.entries()].flatMap(([pluginId, arr]) =>
+    arr.map((c) => ({ ...c, pluginId })),
+  );
 export function pluginPage(pluginId: string, subpath: string): PluginPageRenderer | null {
   const inner = pagesByPlugin.get(pluginId);
-  if (!inner) return null;
-  const key = subpath.replace(/^\/+/, '');
-  return inner.get(key) ?? inner.get('') ?? null;
+  return inner ? (inner.get(pageKey(subpath)) ?? inner.get('') ?? null) : null;
 }
 
-export function _counts(): {
-  nav: number;
-  settings: number;
-  items: number;
-  player: number;
-  commands: number;
-  pages: number;
-} {
-  let pageCount = 0;
-  for (const m of pagesByPlugin.values()) pageCount += m.size;
-  return {
-    nav: pluginNavEntries().length,
-    settings: pluginSettingDefs().length,
-    items: pluginItemActions().length,
-    player: pluginPlayerActions().length,
-    commands: pluginCommands().length,
-    pages: pageCount,
-  };
-}
+export const _counts = () => ({
+  nav: pluginNavEntries().length,
+  settings: pluginSettingDefs().length,
+  items: pluginItemActions().length,
+  player: pluginPlayerActions().length,
+  commands: pluginCommands().length,
+  pages: [...pagesByPlugin.values()].reduce((n, m) => n + m.size, 0),
+});

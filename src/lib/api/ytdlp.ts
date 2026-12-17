@@ -45,18 +45,9 @@ export type YtdlpInstallResult = {
   channel: YtdlpChannel;
 };
 
-export async function ytdlpCheckUpdate(channel?: YtdlpChannel): Promise<YtdlpUpdateCheck> {
-  return invoke<YtdlpUpdateCheck>('ytdlp_check_update', { channel: channel ?? null });
-}
-
-export async function ytdlpInstallUpdate(channel?: YtdlpChannel): Promise<YtdlpInstallResult> {
-  return invoke<YtdlpInstallResult>('ytdlp_install_update', { channel: channel ?? null });
-}
-
-export async function ytdlpUpdateStatus(): Promise<YtdlpUpdateProgress> {
-  return invoke<YtdlpUpdateProgress>('ytdlp_update_status');
-}
-
-export async function ytdlpRemoveManaged(): Promise<boolean> {
-  return invoke<boolean>('ytdlp_remove_managed');
-}
+export const ytdlpCheckUpdate = async (channel?: YtdlpChannel) =>
+  invoke<YtdlpUpdateCheck>('ytdlp_check_update', { channel: channel ?? null });
+export const ytdlpInstallUpdate = async (channel?: YtdlpChannel) =>
+  invoke<YtdlpInstallResult>('ytdlp_install_update', { channel: channel ?? null });
+export const ytdlpUpdateStatus = async () => invoke<YtdlpUpdateProgress>('ytdlp_update_status');
+export const ytdlpRemoveManaged = async () => invoke<boolean>('ytdlp_remove_managed');

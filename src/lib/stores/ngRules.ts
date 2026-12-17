@@ -1,4 +1,5 @@
-import { createPersistedStore } from './persistedStore';
+import type { VideoTagInfo } from '$lib/api';
+import { createPersistedStore, rand36 } from './persistedStore';
 
 export type NgTargetType =
   | 'video_title'
@@ -43,26 +44,19 @@ const {
   fallback: () => [],
   validate: (parsed) => (Array.isArray(parsed) ? (parsed as NgRule[]) : []),
 });
-export { subscribeNgRules };
+export { subscribeNgRules, read as listNgRules };
 
-export function listNgRules(): NgRule[] {
-  return read();
-}
+type NgRuleInput = Omit<NgRule, 'id' | 'createdAt' | 'hitCount'>;
 
-export function addNgRule(rule: Omit<NgRule, 'id' | 'createdAt' | 'hitCount'>): NgRule {
-  const r: NgRule = {
-    ...rule,
-    id: `ng_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    createdAt: Date.now(),
-    hitCount: 0,
-  };
+const ngId = (t: number, n?: number) => `ng_${t}_${rand36()}${n === undefined ? '' : `_${n}`}`;
+
+export function addNgRule(rule: NgRuleInput): NgRule {
+  const r: NgRule = { ...rule, id: ngId(Date.now()), createdAt: Date.now(), hitCount: 0 };
   const list = read();
   list.push(r);
   write(list);
   return r;
 }
-
-type NgRuleInput = Omit<NgRule, 'id' | 'createdAt' | 'hitCount'>;
 
 function rankingTagKind(r: Pick<NgRule, 'targetType' | 'tagKind'>): NgTagKind | undefined {
   return r.targetType === 'tag' ? (r.tagKind ?? 'both') : undefined;
@@ -113,7 +107,7 @@ export function importNgRules(rules: Partial<NgRule>[]): number {
   for (const r of rules) {
     if (!r.targetType || !r.matchMode || !r.pattern) continue;
     list.push({
-      id: `ng_${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${added}`,
+      id: ngId(Date.now(), added),
       targetType: r.targetType,
       matchMode: r.matchMode,
       pattern: r.pattern,
@@ -144,9 +138,7 @@ export type NiconicoNgImportResult = {
 
 export const NICONICO_NG_NOTE = 'ニコニコの NG 設定から取り込み';
 
-export function niconicoNgToRule(
-  item: NiconicoNgItemLike,
-): Omit<NgRule, 'id' | 'createdAt' | 'hitCount'> | null {
+export function niconicoNgToRule(item: NiconicoNgItemLike): NgRuleInput | null {
   if (!item.source || !item.source.trim()) return null;
   const base = {
     pattern: item.source,
@@ -201,7 +193,7 @@ export function importNiconicoNg(items: readonly NiconicoNgItemLike[]): Niconico
     existing.add(key);
     list.push({
       ...rule,
-      id: `ng_${now}_${Math.random().toString(36).slice(2, 8)}_${result.added}`,
+      id: ngId(now, result.added),
       createdAt: now,
       hitCount: 0,
     });
@@ -220,16 +212,12 @@ export function compileRule(rule: NgRule): ((value: string) => boolean) | null {
 
 function compileMatcher(rule: NgRule): ((value: string) => boolean) | null {
   const ignoreCase = rule.ignoreCase === true;
+  const norm = (s: string) => (ignoreCase ? s.toLowerCase() : s);
   switch (rule.matchMode) {
-    case 'exact': {
-      if (!ignoreCase) return (v) => v === rule.pattern;
-      const pattern = rule.pattern.toLowerCase();
-      return (v) => v.toLowerCase() === pattern;
-    }
+    case 'exact':
     case 'partial': {
-      if (!ignoreCase) return (v) => v.includes(rule.pattern);
-      const pattern = rule.pattern.toLowerCase();
-      return (v) => v.toLowerCase().includes(pattern);
+      const p = norm(rule.pattern);
+      return rule.matchMode === 'exact' ? (v) => norm(v) === p : (v) => norm(v).includes(p);
     }
     case 'regex': {
       try {
@@ -261,14 +249,23 @@ export type SearchHitLike = {
   genre?: string;
 };
 
-export function isHitBlocked(
+type BlockResult = { blocked: boolean; ruleId?: string };
+
+function firstBlocking(
   rules: NgRule[],
-  hit: SearchHitLike,
-): { blocked: boolean; ruleId?: string } {
+  scope: 'scopeSearch' | 'scopeComment' | 'scopeRanking',
+  hits: (r: NgRule, match: (value: string) => boolean) => boolean,
+): BlockResult {
   for (const r of rules) {
-    if (!r.enabled || !r.scopeSearch) continue;
+    if (!r.enabled || !r[scope]) continue;
     const match = compileRule(r);
-    if (!match) continue;
+    if (match && hits(r, match)) return { blocked: true, ruleId: r.id };
+  }
+  return { blocked: false };
+}
+
+export const isHitBlocked = (rules: NgRule[], hit: SearchHitLike): BlockResult =>
+  firstBlocking(rules, 'scopeSearch', (r, match) => {
     let value: string | undefined;
     switch (r.targetType) {
       case 'video_title':
@@ -278,12 +275,13 @@ export function isHitBlocked(
         value = hit.contentId;
         break;
       case 'tag':
-        if (hit.tags) {
-          for (const tag of hit.tags.split(/\s+/).filter(Boolean)) {
-            if (match(tag)) return { blocked: true, ruleId: r.id };
-          }
-        }
-        continue;
+        return (
+          !!hit.tags &&
+          hit.tags
+            .split(/\s+/)
+            .filter(Boolean)
+            .some((t) => match(t))
+        );
       case 'category':
         value = hit.categoryTags ?? hit.genre;
         break;
@@ -294,44 +292,27 @@ export function isHitBlocked(
             : hit.channelId != null
               ? `channel/${hit.channelId}`
               : undefined;
-        break;
-      default:
-        continue;
     }
-    if (value != null && match(value)) return { blocked: true, ruleId: r.id };
-  }
-  return { blocked: false };
-}
+    return value != null && match(value);
+  });
 
 export type CommentLike = {
   content: string;
   userId?: string;
 };
 
-export function isCommentBlocked(
-  rules: NgRule[],
-  c: CommentLike,
-): { blocked: boolean; ruleId?: string } {
-  for (const r of rules) {
-    if (!r.enabled || !r.scopeComment) continue;
-    const match = compileRule(r);
-    if (!match) continue;
-    if (r.targetType === 'comment_body') {
-      if (match(c.content)) return { blocked: true, ruleId: r.id };
-    } else if (r.targetType === 'comment_user') {
-      if (c.userId && match(c.userId)) return { blocked: true, ruleId: r.id };
-    }
-  }
-  return { blocked: false };
-}
+export const isCommentBlocked = (rules: NgRule[], c: CommentLike): BlockResult =>
+  firstBlocking(rules, 'scopeComment', (r, match) =>
+    r.targetType === 'comment_body'
+      ? match(c.content)
+      : r.targetType === 'comment_user' && !!c.userId && match(c.userId),
+  );
 
-export function filterSearchHits<T extends SearchHitLike>(rules: NgRule[], hits: T[]): T[] {
-  return hits.filter((h) => !isHitBlocked(rules, h).blocked);
-}
+export const filterSearchHits = <T extends SearchHitLike>(rules: NgRule[], hits: T[]): T[] =>
+  hits.filter((h) => !isHitBlocked(rules, h).blocked);
 
-export function filterComments<T extends CommentLike>(rules: NgRule[], comments: T[]): T[] {
-  return comments.filter((c) => !isCommentBlocked(rules, c).blocked);
-}
+export const filterComments = <T extends CommentLike>(rules: NgRule[], comments: T[]): T[] =>
+  comments.filter((c) => !isCommentBlocked(rules, c).blocked);
 
 export type RankingItemLike = {
   id: string;
@@ -343,58 +324,39 @@ export type RankingItemLike = {
   } | null;
 };
 
-export type RankingTagInfo = {
-  name: string;
-  isLocked: boolean;
-};
+export type RankingTagInfo = VideoTagInfo;
 
-export function isRankingItemBlocked(
+export const isRankingItemBlocked = (
   rules: NgRule[],
   item: RankingItemLike,
   tags?: ReadonlyArray<RankingTagInfo>,
   genre?: string | null,
-): { blocked: boolean; ruleId?: string } {
-  for (const r of rules) {
-    if (!r.enabled || !r.scopeRanking) continue;
-    const match = compileRule(r);
-    if (!match) continue;
-
+): BlockResult =>
+  firstBlocking(rules, 'scopeRanking', (r, match) => {
     switch (r.targetType) {
       case 'video_id':
-        if (match(item.id)) return { blocked: true, ruleId: r.id };
-        break;
+        return match(item.id);
       case 'video_title':
-        if (match(item.title)) return { blocked: true, ruleId: r.id };
-        break;
+        return match(item.title);
       case 'uploader': {
         const ownerId = item.owner?.id;
-        if (!ownerId) break;
         const ownerType = item.owner?.ownerType ?? 'user';
-        const candidates = [ownerId, `${ownerType}/${ownerId}`, `user/${ownerId}`];
-        if (candidates.some((c) => match(c))) return { blocked: true, ruleId: r.id };
-        break;
+        return (
+          !!ownerId && [ownerId, `${ownerType}/${ownerId}`, `user/${ownerId}`].some((c) => match(c))
+        );
       }
-      case 'uploader_name': {
-        const name = item.owner?.name;
-        if (name && match(name)) return { blocked: true, ruleId: r.id };
-        break;
-      }
+      case 'uploader_name':
+        return !!item.owner?.name && match(item.owner.name);
       case 'tag': {
-        if (!tags) break;
         const kind: NgTagKind = r.tagKind ?? 'both';
-        for (const t of tags) {
-          if (kind === 'lock' && !t.isLocked) continue;
-          if (kind === 'user' && t.isLocked) continue;
-          if (match(t.name)) return { blocked: true, ruleId: r.id };
-        }
-        break;
+        return !!tags?.some(
+          (t) =>
+            !(kind === 'lock' && !t.isLocked) && !(kind === 'user' && t.isLocked) && match(t.name),
+        );
       }
       case 'category':
-        if (genre && match(genre)) return { blocked: true, ruleId: r.id };
-        break;
+        return !!genre && match(genre);
       default:
-        break;
+        return false;
     }
-  }
-  return { blocked: false };
-}
+  });

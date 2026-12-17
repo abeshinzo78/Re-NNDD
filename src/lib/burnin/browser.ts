@@ -31,12 +31,7 @@ export type BurnInFinish = {
   height: number;
 };
 
-export type BurnInResult = {
-  outputPath: string;
-  commentCount: number;
-  width: number;
-  height: number;
-};
+export type BurnInResult = BurnInFinish & { commentCount: number };
 
 export type BurnInExportOptions = {
   videoId: string;

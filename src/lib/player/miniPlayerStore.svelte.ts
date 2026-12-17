@@ -1,3 +1,4 @@
+import { writeJsonSafe } from '$lib/stores/localStorageJson';
 import type { PlayerComment } from './types';
 import type { PositionSyncInfo } from './positionSync';
 import {
@@ -30,41 +31,22 @@ function loadGeometry(): MiniGeometry {
   if (typeof window === 'undefined') {
     return { x: 0, y: 0, width: DEFAULT_WIDTH };
   }
+  let v: Partial<MiniGeometry> = {};
   try {
     const raw = localStorage.getItem(GEOM_STORAGE_KEY);
-    if (raw) {
-      const v = JSON.parse(raw) as Partial<MiniGeometry>;
-      const w = clampWidth(Number(v.width) || DEFAULT_WIDTH);
-      const h = w / ASPECT_RATIO;
-      const fallbackX = Math.max(MARGIN, window.innerWidth - w - MARGIN);
-      const fallbackY = Math.max(MARGIN, window.innerHeight - h - MARGIN);
-      const rx = typeof v.x === 'number' && Number.isFinite(v.x) ? v.x : fallbackX;
-      const ry = typeof v.y === 'number' && Number.isFinite(v.y) ? v.y : fallbackY;
-      return {
-        width: w,
-        x: clamp(rx, MARGIN, fallbackX),
-        y: clamp(ry, MARGIN, fallbackY),
-      };
-    }
+    if (raw) v = JSON.parse(raw) ?? {};
   } catch {
     /* ignore */
   }
-  const width = DEFAULT_WIDTH;
-  const height = width / ASPECT_RATIO;
-  return {
-    width,
-    x: Math.max(MARGIN, window.innerWidth - width - MARGIN),
-    y: Math.max(MARGIN, window.innerHeight - height - MARGIN),
-  };
+  const w = clampWidth(Number(v.width) || DEFAULT_WIDTH);
+  const maxX = Math.max(MARGIN, window.innerWidth - w - MARGIN);
+  const maxY = Math.max(MARGIN, window.innerHeight - w / ASPECT_RATIO - MARGIN);
+  const at = (n: unknown, max: number) =>
+    typeof n === 'number' && Number.isFinite(n) ? clamp(n, MARGIN, max) : max;
+  return { width: w, x: at(v.x, maxX), y: at(v.y, maxY) };
 }
 
-export function saveGeometry(g: MiniGeometry) {
-  try {
-    localStorage.setItem(GEOM_STORAGE_KEY, JSON.stringify(g));
-  } catch {
-    /* ignore */
-  }
-}
+export const saveGeometry = (g: MiniGeometry) => void writeJsonSafe(GEOM_STORAGE_KEY, g);
 
 class MiniPlayerStore {
   active = $state(false);
@@ -92,6 +74,15 @@ class MiniPlayerStore {
     this.geometry = loadGeometry();
   }
 
+  #load(args: { source: MiniSource; title: string; expandHref: string; resumePosition?: number }) {
+    this.source = args.source;
+    this.title = args.title;
+    this.expandHref = args.expandHref;
+    const t = Math.max(0, args.resumePosition || 0);
+    this.resumePosition = this.currentTime = this.handoffTime = t;
+    this.sourcePaused = false;
+  }
+
   open(args: {
     source: MiniSource;
     title: string;
@@ -103,17 +94,11 @@ class MiniPlayerStore {
     wasPlaying?: boolean;
   }) {
     this.hydrate();
-    this.source = args.source;
-    this.title = args.title;
+    this.#load(args);
     this.comments = args.comments;
     this.rawComments = args.rawComments ?? args.comments;
-    this.resumePosition = Math.max(0, args.resumePosition || 0);
-    this.currentTime = this.resumePosition;
-    this.expandHref = args.expandHref;
     this.loop = args.loop ?? false;
     this.wasPlaying = !!args.wasPlaying;
-    this.handoffTime = this.resumePosition;
-    this.sourcePaused = false;
     this.replacedFromQueue = false;
     this.audioOwned = !args.wasPlaying;
     this.active = true;
@@ -136,18 +121,12 @@ class MiniPlayerStore {
     rawComments?: PlayerComment[];
     loop?: boolean;
   }) {
-    this.source = args.source;
-    this.title = args.title;
-    this.expandHref = args.expandHref;
-    this.resumePosition = Math.max(0, args.resumePosition || 0);
-    this.currentTime = this.resumePosition;
-    this.handoffTime = this.resumePosition;
+    this.#load(args);
     this.comments = args.comments ?? [];
     this.rawComments = args.rawComments ?? args.comments ?? [];
     if (args.loop != null) this.loop = args.loop;
     this.audioOwned = true;
     this.wasPlaying = false;
-    this.sourcePaused = false;
     this.replacedFromQueue = true;
   }
 

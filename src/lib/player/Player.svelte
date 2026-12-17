@@ -564,16 +564,8 @@
     restoreAfterReattach = null;
     suppressPlayEventOnce = false;
     pendingSeek = null;
-    restoreSeeking = false;
-    if (restoreSeekTimer) {
-      clearTimeout(restoreSeekTimer);
-      restoreSeekTimer = null;
-    }
-    isSeeking = false;
-    if (seekUnhideTimer) {
-      clearTimeout(seekUnhideTimer);
-      seekUnhideTimer = null;
-    }
+    stopRestoreSeek();
+    stopSeekMask();
     activeHlsUrl = '';
     reattaching = false;
     playbackStarted = false;
@@ -597,6 +589,17 @@
     clearPendingVideoError();
   });
 
+  function stopRestoreSeek() {
+    restoreSeeking = false;
+    if (restoreSeekTimer) clearTimeout(restoreSeekTimer);
+    restoreSeekTimer = null;
+  }
+  function stopSeekMask() {
+    isSeeking = false;
+    if (seekUnhideTimer) clearTimeout(seekUnhideTimer);
+    seekUnhideTimer = null;
+  }
+
   function cancelReattach() {
     const emitPause = restoreAfterReattach?.silentPlay === true;
     const pausePos = currentLogicalTime();
@@ -604,16 +607,8 @@
     restoreAfterReattach = null;
     suppressPlayEventOnce = false;
     reattachFailed = true;
-    restoreSeeking = false;
-    if (restoreSeekTimer) {
-      clearTimeout(restoreSeekTimer);
-      restoreSeekTimer = null;
-    }
-    isSeeking = false;
-    if (seekUnhideTimer) {
-      clearTimeout(seekUnhideTimer);
-      seekUnhideTimer = null;
-    }
+    stopRestoreSeek();
+    stopSeekMask();
     if (video) paused = video.paused;
     if (emitPause) pluginBus.emit('player:pause', { videoId, currentTime: pausePos });
   }
@@ -669,13 +664,7 @@
   }
   function onReattachSeek(pos: number) {
     publishLogicalTime(pos);
-    if (pos === 0) {
-      restoreSeeking = false;
-      if (restoreSeekTimer) {
-        clearTimeout(restoreSeekTimer);
-        restoreSeekTimer = null;
-      }
-    }
+    if (pos === 0) stopRestoreSeek();
   }
   function seekDelta(delta: number) {
     if (!video) return;
@@ -770,10 +759,7 @@
         if (pendingSeek > 0) {
           restoreSeeking = true;
           if (restoreSeekTimer) clearTimeout(restoreSeekTimer);
-          restoreSeekTimer = setTimeout(() => {
-            restoreSeeking = false;
-            restoreSeekTimer = null;
-          }, 5000);
+          restoreSeekTimer = setTimeout(stopRestoreSeek, 5000);
         }
       }
       const autoplayIntent = getBool('playback.autoplay') || forceAutoplay;
@@ -1018,20 +1004,11 @@
     syncAudioSeek();
   }
   function onSeeked() {
-    if (restoreSeeking) {
-      restoreSeeking = false;
-      if (restoreSeekTimer) {
-        clearTimeout(restoreSeekTimer);
-        restoreSeekTimer = null;
-      }
-    }
+    if (restoreSeeking) stopRestoreSeek();
     syncAudioSeek();
     syncAudioPlayState();
     if (seekUnhideTimer) clearTimeout(seekUnhideTimer);
-    seekUnhideTimer = setTimeout(() => {
-      isSeeking = false;
-      seekUnhideTimer = null;
-    }, 60);
+    seekUnhideTimer = setTimeout(stopSeekMask, 60);
   }
   function onRateChange() {
     if (!video) return;
