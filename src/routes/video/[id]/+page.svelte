@@ -63,6 +63,7 @@
   let currentTime = $state(0);
   let comments = $state<PlayerComment[]>([]);
   let commentsLoading = $state(false);
+  let commentsError = $state<string | null>(null);
 
   let related = $state<SearchHit[]>([]);
   let relatedLoading = $state(false);
@@ -173,6 +174,7 @@
     payload = null;
     comments = [];
     commentsLoading = false;
+    commentsError = null;
     related = [];
     relatedError = null;
     storyboard = null;
@@ -198,6 +200,7 @@
           })
           .catch((e) => {
             console.warn('comment fetch failed', e);
+            if (loadingFor === id) commentsError = String(e);
           })
           .finally(() => {
             if (loadingFor === id) commentsLoading = false;
@@ -522,7 +525,9 @@
               <span
                 >{commentsLoading
                   ? 'コメント読込中'
-                  : `${formatNumber(visibleComments.length)} 件`}</span
+                  : commentsError
+                    ? 'コメント取得失敗'
+                    : `${formatNumber(visibleComments.length)} 件`}</span
               >
               <label class="side-toggle">
                 <input type="checkbox" checked={loop} onchange={() => (loop = !loop)} />
@@ -532,6 +537,10 @@
           {/if}
           {#if commentsLoading}
             <div class="comment-loading">コメント取得中…</div>
+          {:else if commentsError}
+            <div class="comment-loading comment-error">
+              コメントを取得できませんでした: {commentsError}
+            </div>
           {/if}
           <CommentList
             comments={visibleComments}
@@ -556,7 +565,13 @@
             <span class="quality">{payload.pickedQuality.label}</span>
           {/if}
           <span class="dot">·</span>
-          <span>コメ {commentsLoading ? '…' : formatNumber(comments.length)}</span>
+          <span
+            >コメ {commentsLoading
+              ? '…'
+              : commentsError
+                ? '—'
+                : formatNumber(comments.length)}</span
+          >
           <a
             class="external"
             href={videoUrl(payload.video.id)}
@@ -845,6 +860,10 @@
     z-index: 1;
     color: var(--theme-text-muted);
     font-size: 12px;
+  }
+  .comment-error {
+    right: 12px;
+    color: var(--theme-danger-text);
   }
   .below {
     display: grid;
