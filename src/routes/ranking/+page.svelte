@@ -21,7 +21,7 @@
   import { formatNumber, formatDate, formatDuration, videoUrl } from '$lib/format';
   import { quickDownload } from '$lib/quickDownload';
   import {
-    addNgRule,
+    addRankingNgRule,
     isRankingItemBlocked,
     listNgRules,
     subscribeNgRules,
@@ -185,7 +185,7 @@
   let ngMenuFor = $state<string | null>(null);
 
   function doNg(targetType: NgTargetType, pattern: string, opts: { tagKind?: NgTagKind } = {}) {
-    addNgRule({
+    addRankingNgRule({
       targetType,
       matchMode: targetType === 'video_title' || targetType === 'tag' ? 'partial' : 'exact',
       pattern,

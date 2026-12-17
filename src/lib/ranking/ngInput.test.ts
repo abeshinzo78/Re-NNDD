@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ addNgRule: vi.fn() }));
+const mocks = vi.hoisted(() => ({ addRankingNgRule: vi.fn() }));
 vi.mock('$lib/stores/ngRules', () => mocks);
 
 import {
@@ -13,7 +13,7 @@ import {
 } from './ngInput.svelte';
 
 beforeEach(() => {
-  mocks.addNgRule.mockReset();
+  mocks.addRankingNgRule.mockReset();
 });
 
 describe('splitBulkInput', () => {
@@ -46,8 +46,8 @@ describe('RankingNgInput', () => {
     input.tagKind = 'lock';
     input.input = '  ゲーム ';
     input.add();
-    expect(mocks.addNgRule).toHaveBeenCalledTimes(1);
-    const rule = mocks.addNgRule.mock.calls[0][0];
+    expect(mocks.addRankingNgRule).toHaveBeenCalledTimes(1);
+    const rule = mocks.addRankingNgRule.mock.calls[0][0];
     expect(rule).toEqual({
       targetType: 'tag',
       matchMode: 'partial',
@@ -72,8 +72,8 @@ describe('RankingNgInput', () => {
     input.mode = 'exact';
     input.input = 'タイトル';
     input.add();
-    expect(mocks.addNgRule.mock.calls[0][0]).not.toHaveProperty('tagKind');
-    expect(mocks.addNgRule.mock.calls[0][0].matchMode).toBe('exact');
+    expect(mocks.addRankingNgRule.mock.calls[0][0]).not.toHaveProperty('tagKind');
+    expect(mocks.addRankingNgRule.mock.calls[0][0].matchMode).toBe('exact');
   });
 
   test('rejected input is kept', () => {
@@ -85,7 +85,7 @@ describe('RankingNgInput', () => {
     });
     input.input = 'abc';
     input.add();
-    expect(mocks.addNgRule).not.toHaveBeenCalled();
+    expect(mocks.addRankingNgRule).not.toHaveBeenCalled();
     expect(input.input).toBe('abc');
   });
 
@@ -99,7 +99,7 @@ describe('RankingNgInput', () => {
     input.bulkOpen = true;
     input.bulkText = '1 x 2,3';
     input.addBulk();
-    expect(mocks.addNgRule.mock.calls.map((c) => c[0].pattern)).toEqual(['1', '2', '3']);
+    expect(mocks.addRankingNgRule.mock.calls.map((c) => c[0].pattern)).toEqual(['1', '2', '3']);
     expect(input.bulkText).toBe('');
     expect(input.bulkOpen).toBe(false);
   });
@@ -114,7 +114,7 @@ describe('RankingNgInput', () => {
     input.bulkOpen = true;
     input.bulkText = ' \n ';
     input.addBulk();
-    expect(mocks.addNgRule).not.toHaveBeenCalled();
+    expect(mocks.addRankingNgRule).not.toHaveBeenCalled();
     expect(input.bulkOpen).toBe(true);
     expect(input.bulkText).toBe(' \n ');
   });

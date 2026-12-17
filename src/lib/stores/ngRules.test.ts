@@ -1,6 +1,9 @@
-import { describe, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test } from 'vitest';
 import {
+  addNgRule,
+  addRankingNgRule,
   isRankingItemBlocked,
+  listNgRules,
   type NgRule,
   type RankingItemLike,
   type RankingTagInfo,
@@ -140,5 +143,42 @@ describe('isRankingItemBlocked', () => {
       }),
     ];
     expect(isRankingItemBlocked(rules, item).blocked).toBe(false);
+  });
+});
+
+describe('addRankingNgRule', () => {
+  beforeEach(() => localStorage.clear());
+
+  const base = {
+    targetType: 'video_id',
+    matchMode: 'exact',
+    pattern: 'sm1',
+    scopeRanking: true,
+    scopeSearch: false,
+    scopeComment: false,
+    enabled: true,
+  } as const;
+
+  test('does not add the same ranking rule twice', () => {
+    expect(addRankingNgRule(base)).not.toBeNull();
+    expect(addRankingNgRule({ ...base })).toBeNull();
+    expect(listNgRules().map((r) => r.pattern)).toEqual(['sm1']);
+  });
+
+  test('treats a tag rule without a tag kind as "both"', () => {
+    const tag = { ...base, targetType: 'tag', matchMode: 'partial', pattern: 'x' } as const;
+    expect(addRankingNgRule(tag)).not.toBeNull();
+    expect(addRankingNgRule({ ...tag, tagKind: 'both' })).toBeNull();
+    expect(addRankingNgRule({ ...tag, tagKind: 'lock' })).not.toBeNull();
+    expect(addRankingNgRule({ ...tag, tagKind: 'lock', matchMode: 'exact' })).not.toBeNull();
+    expect(listNgRules()).toHaveLength(3);
+  });
+
+  test('adds the rule when the existing one is disabled or not used for the ranking', () => {
+    addNgRule({ ...base, pattern: 'sm2', enabled: false });
+    expect(addRankingNgRule({ ...base, pattern: 'sm2' })).not.toBeNull();
+    addNgRule({ ...base, pattern: 'sm3', scopeRanking: false, scopeSearch: true });
+    expect(addRankingNgRule({ ...base, pattern: 'sm3' })).not.toBeNull();
+    expect(listNgRules()).toHaveLength(4);
   });
 });

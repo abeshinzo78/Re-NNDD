@@ -1,5 +1,5 @@
 import {
-  addNgRule,
+  addRankingNgRule,
   type NgMatchMode,
   type NgTagKind,
   type NgTargetType,
@@ -63,7 +63,7 @@ export class RankingNgInput {
       scopeComment: false,
       enabled: true,
     };
-    addNgRule(this.#opts.targetType === 'tag' ? { ...rule, tagKind: this.tagKind } : rule);
+    addRankingNgRule(this.#opts.targetType === 'tag' ? { ...rule, tagKind: this.tagKind } : rule);
   }
 
   add() {
