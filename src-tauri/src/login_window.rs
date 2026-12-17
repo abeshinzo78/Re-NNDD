@@ -116,12 +116,13 @@ pub async fn open_login_window(
             AccountState::Expired | AccountState::LoggedOut => continue,
         };
 
-        {
+        let saved = {
             let conn = library.lock().await;
-            store.set_with_conn(value, &conn);
-        }
-        tracing::info!("logged in through the login window");
+            store.set_with_conn(value, &conn)
+        };
         let _ = window.close();
+        saved.map_err(AppError::from)?;
+        tracing::info!("logged in through the login window");
         return Ok(LoginWindowResult::Success { account });
     }
 }

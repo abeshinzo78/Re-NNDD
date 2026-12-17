@@ -170,7 +170,12 @@ export class AccountController {
 
   async logout() {
     await this.#run('pending', false, async () => {
-      await clearSessionCookie();
+      try {
+        await clearSessionCookie();
+      } catch (e) {
+        await this.refresh();
+        throw e;
+      }
       this.#notify({ kind: 'ok', text: 'ログアウトしました。' });
       this.email = '';
       this.password = '';

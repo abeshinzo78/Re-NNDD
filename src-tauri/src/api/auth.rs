@@ -3,7 +3,7 @@ use reqwest::header::{HeaderMap, COOKIE, SET_COOKIE};
 use reqwest::redirect::Policy;
 
 use crate::api::nvapi;
-use crate::error::ApiError;
+use crate::error::{ApiError, LibraryError};
 use crate::library::settings;
 
 const SETTINGS_KEY: &str = "auth.user_session";
@@ -42,28 +42,28 @@ impl SessionStore {
         }
     }
 
-    fn persist_to_db(&self, conn: &rusqlite::Connection) {
-        let guard = self.user_session.read();
-        if let Err(e) = match guard.as_deref() {
-            Some(val) => settings::set(conn, SETTINGS_KEY, val),
-            None => settings::delete(conn, SETTINGS_KEY).map(|_| ()),
-        } {
-            tracing::warn!(error = %e, "failed to persist session to db");
-        }
+    pub fn set_with_conn(
+        &self,
+        value: String,
+        conn: &rusqlite::Connection,
+    ) -> Result<(), LibraryError> {
+        let normalized = extract_user_session(&value);
+        persist_session(conn, normalized.as_deref())?;
+        self.store_normalized(normalized);
+        Ok(())
     }
 
-    pub fn set_with_conn(&self, value: String, conn: &rusqlite::Connection) {
-        self.set(value);
-        self.persist_to_db(conn);
-    }
-
-    pub fn clear_with_conn(&self, conn: &rusqlite::Connection) {
+    pub fn clear_with_conn(&self, conn: &rusqlite::Connection) -> Result<(), LibraryError> {
         self.clear();
-        self.persist_to_db(conn);
+        persist_session(conn, None)
     }
 
     pub fn set(&self, value: String) {
-        let normalized = extract_user_session(&value).unwrap_or_default();
+        self.store_normalized(extract_user_session(&value));
+    }
+
+    fn store_normalized(&self, normalized: Option<String>) {
+        let normalized = normalized.unwrap_or_default();
         let changed = self.user_session.read().as_deref() != Some(normalized.as_str());
         write_trimmed(&self.user_session, normalized);
         if changed {
@@ -109,6 +109,13 @@ impl SessionStore {
         } else {
             Some(parts.join("; "))
         }
+    }
+}
+
+fn persist_session(conn: &rusqlite::Connection, value: Option<&str>) -> Result<(), LibraryError> {
+    match value {
+        Some(val) => settings::set(conn, SETTINGS_KEY, val),
+        None => settings::delete(conn, SETTINGS_KEY).map(|_| ()),
     }
 }
 
@@ -322,6 +329,50 @@ mod tests {
         let cookies = read_login_cookies(&only_deleted);
         assert_eq!(cookies.user_session, None);
         assert_eq!(cookies.mfa_session, None);
+    }
+
+    fn settings_db() -> rusqlite::Connection {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::library::schema::run_migrations(&mut conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn set_and_clear_with_conn_persist_the_session() {
+        let conn = settings_db();
+        let store = SessionStore::empty();
+        store
+            .set_with_conn("user_session=user_session_1_x".into(), &conn)
+            .unwrap();
+        assert_eq!(store.get().as_deref(), Some("user_session_1_x"));
+        assert_eq!(
+            settings::get(&conn, SETTINGS_KEY).unwrap().as_deref(),
+            Some("user_session_1_x")
+        );
+
+        store.clear_with_conn(&conn).unwrap();
+        assert!(!store.is_set());
+        assert_eq!(settings::get(&conn, SETTINGS_KEY).unwrap(), None);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_current_session() {
+        let broken = rusqlite::Connection::open_in_memory().unwrap();
+        let store = SessionStore::empty();
+        store.set("user_session_1_x".into());
+        assert!(store
+            .set_with_conn("user_session_2_y".into(), &broken)
+            .is_err());
+        assert_eq!(store.get().as_deref(), Some("user_session_1_x"));
+    }
+
+    #[test]
+    fn a_failed_clear_still_stops_using_the_session_and_reports_it() {
+        let broken = rusqlite::Connection::open_in_memory().unwrap();
+        let store = SessionStore::empty();
+        store.set("user_session_1_x".into());
+        assert!(store.clear_with_conn(&broken).is_err());
+        assert!(!store.is_set());
     }
 
     #[test]
