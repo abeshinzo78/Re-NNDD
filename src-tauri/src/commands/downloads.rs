@@ -9,6 +9,7 @@ use crate::downloader::tasks::{DownloadTasks, StartRefused};
 use crate::error::{ApiError, AppError, Result};
 use crate::library::db::LibraryHandle;
 use crate::library::queue::{self, DownloadQueueItem};
+use crate::library::videos;
 
 use super::{app_data_dir, validate_video_id, video_dir};
 
@@ -125,7 +126,9 @@ pub async fn start_download(
             }
             Err(e) => {
                 let msg = e.to_string();
-                if matches!(e, ApiError::DownloadCanceled) {
+                if matches!(e, ApiError::DownloadCanceled)
+                    && !videos::is_downloaded(&conn, &video_id)
+                {
                     let _ = tokio::fs::remove_dir_all(video_dir(&app_data_dir, &video_id)).await;
                 }
                 tracing::warn!(error = %msg, queue_id = id, video = %video_id, "download failed");
