@@ -253,7 +253,7 @@ pub fn overlay_filter(width: u32, height: u32, fps: f64, opacity: f64) -> String
     let op = opacity.clamp(0.0, 1.0);
     let fps = format_fps(fps);
     let base = format!(
-        "[0:v]fps=fps={fps},pad=width=max(iw\\,ih*(16/9)):height=ow/(16/9):x=(ow-iw)/2:y=(oh-ih)/2,scale=w={width}:h={height}[video];\
+        "[0:v]fps=fps={fps},pad=width=max(iw\\,ih*(16/9)):height=ow/(16/9):x=(ow-iw)/2:y=(oh-ih)/2,scale=w={width}:h={height},setsar=1[video];\
          [1:v]format=yuva444p,colorspace=bt709:iall=bt601-6-525:fast=1[baseImage];\
          [1:v]format=rgba,alphaextract[alpha];\
          [baseImage][alpha]alphamerge[image]"
@@ -423,7 +423,7 @@ mod tests {
         let f = overlay_filter(1920, 1080, 30.0, 1.0);
         assert!(f.contains("[0:v]fps=fps=30"));
         assert!(f.contains("pad=width=max(iw\\,ih*(16/9))"));
-        assert!(f.contains("scale=w=1920:h=1080"));
+        assert!(f.contains("scale=w=1920:h=1080,setsar=1[video]"));
         assert!(f.contains("colorspace=bt709:iall=bt601-6-525:fast=1"));
         assert!(f.contains("alphamerge[image]"));
         assert!(f.contains("[video][image]overlay=eof_action=pass[output]"));
