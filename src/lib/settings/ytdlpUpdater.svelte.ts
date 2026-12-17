@@ -12,7 +12,6 @@ import { get, getRawSetting } from '$lib/stores/settings.svelte';
 import { formatLastChecked } from './labels';
 import type { SettingsNotice } from './notice';
 
-/** 設定ページの「yt-dlp のアップデート」カードの状態と操作 */
 export class YtdlpUpdater {
   check = $state<YtdlpUpdateCheck | null>(null);
   checking = $state(false);
@@ -33,7 +32,6 @@ export class YtdlpUpdater {
     ),
   );
 
-  /** `onBinaryChanged` は使う yt-dlp が入れ替わった後に呼ばれる (アプリ情報の再取得用) */
   constructor(onBinaryChanged: () => Promise<void>) {
     this.#onBinaryChanged = onBinaryChanged;
   }

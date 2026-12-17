@@ -169,7 +169,6 @@ impl BurnInSessions {
     }
 }
 
-/// FPS の既定値と許容範囲。29.97 / 59.94 のような非整数も受け付ける。
 pub const DEFAULT_FPS: f64 = 30.0;
 const MIN_FPS: f64 = 1.0;
 const MAX_FPS: f64 = 120.0;
@@ -181,7 +180,6 @@ pub fn sanitize_fps(fps: Option<f64>) -> f64 {
     }
 }
 
-/// ffmpeg に渡す FPS の文字列 (30.0 は "30"、29.97 は "29.97")。
 pub fn format_fps(fps: f64) -> String {
     let rounded = (fps * 1000.0).round() / 1000.0;
     if rounded.fract() == 0.0 {
@@ -191,7 +189,6 @@ pub fn format_fps(fps: f64) -> String {
     }
 }
 
-/// 整数境界付近の丸め誤差だけ吸収して切り上げる (フロントエンドの frame-timing と同じ)。
 fn ceil_with_roundoff(value: f64, scale: f64) -> f64 {
     let nearest = value.round();
     let tolerance = 4.0 * f64::EPSILON * scale.abs().max(1.0);
@@ -202,7 +199,6 @@ fn ceil_with_roundoff(value: f64, scale: f64) -> f64 {
     }
 }
 
-/// [start, end) に開始時刻が入るフレームの数 (niconicomments-convert の getFrameCount)。
 pub fn frame_count(start: f64, end: f64, fps: f64) -> u64 {
     let n = ceil_with_roundoff((end - start) * fps, start.abs().max(end.abs()) * fps);
     if n.is_finite() && n > 0.0 {
@@ -219,7 +215,6 @@ pub struct ClipRange {
 }
 
 impl ClipRange {
-    /// 入力を切り詰める必要があるとき (start, 長さ) を返す。全編なら None。
     pub fn trim(&self, duration: f64) -> Option<(f64, f64)> {
         if self.start <= 0.0 && self.end >= duration {
             None
@@ -229,7 +224,6 @@ impl ClipRange {
     }
 }
 
-/// 切り抜き範囲を検証する。省略時は先頭 / 末尾。
 pub fn clip_range(
     start: Option<f64>,
     end: Option<f64>,
@@ -299,7 +293,6 @@ pub async fn spawn_session(
         .arg("-y")
         .arg("-sws_flags")
         .arg("spline+accurate_rnd+full_chroma_int");
-    // 切り抜きは入力側の -ss / -t で行い、映像と (別ファイルの) 音声を同じ範囲に揃える
     let trim_args = |cmd: &mut tokio::process::Command| {
         if let Some((start, len)) = trim {
             cmd.arg("-ss")

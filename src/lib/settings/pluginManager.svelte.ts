@@ -6,7 +6,6 @@ import type { PluginInfo } from '$lib/plugins/types';
 import { resetRawSetting, setRawSetting } from '$lib/stores/settings.svelte';
 import type { SettingsNotice } from './notice';
 
-/** プラグインの ZIP を選ばせる。キャンセルされたら null */
 async function pickPluginZip(): Promise<string | null> {
   const selected = await openDialog({
     multiple: false,
@@ -17,7 +16,6 @@ async function pickPluginZip(): Promise<string | null> {
   return selected;
 }
 
-/** 設定ページの「プラグイン」セクションの状態と操作 */
 export class PluginManager {
   list = $state<PluginInfo[]>([]);
   loaded = $state(false);

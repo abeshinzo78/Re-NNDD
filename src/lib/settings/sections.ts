@@ -30,7 +30,6 @@ export function selectedOptionValue(
   return str;
 }
 
-/** セクションに属する設定定義を表示順に返す */
 export function defsForSection(id: string) {
   return [...SETTING_DEFS].filter((d) => d.section === id).sort((a, b) => a.order - b.order);
 }

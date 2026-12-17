@@ -27,7 +27,6 @@ export function summarizeLogin(result: LoginResult): SettingsNotice {
   }
 }
 
-/** 設定ページの「アカウント」カードの状態とログイン操作 */
 export class AccountController {
   loggedIn = $state(false);
   email = $state('');
@@ -61,7 +60,6 @@ export class AccountController {
 
   #notify: (notice: SettingsNotice | null) => void;
 
-  /** `notify` はページ上部のメッセージ欄を更新する */
   constructor(notify: (notice: SettingsNotice | null) => void) {
     this.#notify = notify;
   }

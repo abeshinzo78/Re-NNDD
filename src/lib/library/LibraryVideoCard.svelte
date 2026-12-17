@@ -8,7 +8,6 @@
 
   type Props = {
     item: LibraryVideoRow;
-    /** この動画の投稿者で絞り込み中か */
     uploaderFiltered: boolean;
     deleting: boolean;
     onFilterUploader: (e: MouseEvent) => void;

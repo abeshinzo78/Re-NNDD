@@ -136,10 +136,6 @@
     }
   }
 
-  /**
-   * 現在の条件で 1 ページ取得して `apply` に渡す。ページ番号が結果件数を超えていたら
-   * 最終ページに詰めて取り直す。`fetchPage` は呼ばれた時点の `filter` を使うこと。
-   */
   async function fetchClampedPage<T>(
     seq: number,
     fetchPage: () => Promise<{ items: T[]; totalCount: number }>,

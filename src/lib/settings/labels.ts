@@ -1,7 +1,6 @@
 import type { YtdlpUpdatePhase } from '$lib/api';
 import { pick } from '$lib/format';
 
-/** yt-dlp / ffmpeg がどこから見つかったかの表示名 */
 export const binarySourceLabel = (s: string): string =>
   pick(
     {
@@ -25,7 +24,6 @@ export const YTDLP_PHASE_LABELS: Record<YtdlpUpdatePhase, string> = {
   error: 'エラー',
 };
 
-/** 最終確認時刻 (UNIX 秒) の表示。未確認や不正な値なら null */
 export function formatLastChecked(unixSec: number): string | null {
   if (!Number.isFinite(unixSec) || unixSec <= 0) return null;
   return new Date(unixSec * 1000).toLocaleString();

@@ -3,7 +3,6 @@
 
   type Props = {
     draft: SmartPlaylistDraft;
-    /** 既存のスマートプレイリストの編集か (false なら新規作成) */
     editing: boolean;
     onSave: () => void;
     onClose: () => void;

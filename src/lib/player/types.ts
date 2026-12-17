@@ -35,7 +35,6 @@ export type NvCommentSetup = {
   server: string;
   threadKey: string;
   params: unknown;
-  /** threadKey を取り直すための動画 ID (Rust 側が付ける。古いデータには無い) */
   videoId?: string;
 };
 

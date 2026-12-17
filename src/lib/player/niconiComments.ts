@@ -25,7 +25,6 @@ export const JP_MINCHO =
   '"Hiragino Mincho ProN", "Yu Mincho", YuMincho, ' +
   '"MS PMincho", MS-PMincho, "DejaVu Serif", "FreeSerif", serif';
 
-/** niconicomments のフォント選択に合わせたプラットフォーム区分。 */
 export type CommentPlatform = 'windows' | 'mac' | 'other';
 
 function userAgent(): string {
@@ -40,7 +39,6 @@ export function detectCommentPlatform(ua: string = userAgent()): CommentPlatform
   return 'other';
 }
 
-/** Chromium 系 (WebView2) ではなく WebKit (WKWebView / WebKitGTK) で動いているか。 */
 export function isWebKitEngine(ua: string = userAgent()): boolean {
   return /applewebkit/i.test(ua) && !/(chrome|chromium|edg)\//i.test(ua);
 }
@@ -50,14 +48,6 @@ export type CommentConfigEnv = {
   webkit?: boolean;
 };
 
-/**
- * niconicomments の config へ渡す上書き。
- *
- * Windows / macOS では niconicomments 既定のフォント (公式プレイヤーや
- * niconicomments-convert と同じ Arial + ＭＳ Ｐゴシック / ヒラギノ) を使う。既定値が
- * sans-serif 任せになる Linux などでは、日本語フォントを明示したリストに差し替える。
- * WebKit では特殊空白 (U+2000-2006) の幅が縮むため、niconicomments の互換処理を有効にする。
- */
 export function buildConfigOverride(env: CommentConfigEnv = {}): Config {
   const platform = env.platform ?? detectCommentPlatform();
   const webkit = env.webkit ?? isWebKitEngine();
@@ -80,14 +70,12 @@ export function buildConfigOverride(env: CommentConfigEnv = {}): Config {
   return config;
 }
 
-/** 描画モード。default は投稿日時でコメントごとに Flash / HTML5 を切り替える。 */
 export type CommentMode = 'default' | 'html5' | 'flash';
 
 export function parseCommentMode(raw: unknown, fallback: CommentMode = 'html5'): CommentMode {
   return raw === 'default' || raw === 'html5' || raw === 'flash' ? raw : fallback;
 }
 
-/** niconicomments の scale は 0 より大きく 8 以下。範囲外は既定値に戻す。 */
 export function clampCommentScale(raw: unknown, fallback = 1): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -104,7 +92,6 @@ export type NiconiOptionParams = {
   config?: Config;
 };
 
-/** live 再生 / 焼き込み / スクリーンショットで共通の初期化オプション。 */
 export function buildNiconiOptions(p: NiconiOptionParams = {}): Options {
   return {
     format: 'v1',
@@ -118,22 +105,12 @@ export function buildNiconiOptions(p: NiconiOptionParams = {}): Options {
   };
 }
 
-/**
- * 描画バックエンド。auto は Chromium (WebView2) では WebGL2 を試して使えなければ
- * Canvas 2D、WebKit (macOS / Linux) では従来どおり Canvas 2D にする。
- */
 export type CommentRendererKind = 'auto' | 'webgl2' | 'canvas2d';
 
 export function parseRendererKind(raw: unknown): CommentRendererKind {
   return raw === 'webgl2' || raw === 'canvas2d' ? raw : 'auto';
 }
 
-/**
- * canvas に対応するレンダラを作る。生成したレンダラを呼び出し側で持っておけば、
- * サイズ変更は setSize() で済み、NiconiComments を作り直さずに済む (0.5 以降)。
- * WebGL2 の初期化に失敗した canvas は別のコンテキストを取れないことがあるため、
- * 失敗時は fresh な canvas を作って Canvas 2D にする (呼び出し側は戻り値の canvas を使う)。
- */
 export function createCommentRenderer(
   canvas: HTMLCanvasElement,
   kind: CommentRendererKind,
@@ -186,15 +163,8 @@ export type V1Thread = {
   comments: V1Comment[];
 };
 
-/**
- * postedAt が無い / 解釈できないコメントに使う日時。
- * niconicomments 0.5 の v1 パーサは Date.parse できない postedAt のコメントを捨てるので、
- * 表示を保つために補う。Flash 判定の閾値 (2017-07-13) より後の固定値にしておき、
- * 0.2 系で NaN 扱いだった頃と同じく HTML5 のコメントとして描かせる。
- */
 export const FALLBACK_POSTED_AT = '2100-01-01T00:00:00.000Z';
 
-/** ローカル保存の Unix 秒文字列を ISO 8601 にする。ISO はそのまま、空は空文字。 */
 export function toIsoPostedAt(raw: string | undefined): string {
   if (!raw) return '';
   if (/^\d+$/.test(raw)) {
@@ -224,11 +194,6 @@ function finiteInt(n: number | undefined): number {
     : 0;
 }
 
-/**
- * PlayerComment を niconicomments の v1 形式へ。0.5 系の入力検証 (整数・範囲) に
- * 合わない値が 1 件でもあると全件の読み込みが失敗するので、ここで正規化する。
- * vpos が数値でないコメントは描けないので落とす。
- */
 function toV1Comment(c: PlayerComment): V1Comment | null {
   if (typeof c.vposMs !== 'number' || !Number.isFinite(c.vposMs)) return null;
   return {
@@ -266,10 +231,6 @@ export function toV1Threads(comments: PlayerComment[]): V1Thread[] {
   }));
 }
 
-/**
- * v1 スレッドから NiconiComments を作る。入力検証で弾かれた場合は、検証を通る
- * コメントだけに絞って作り直す (1 件の異常値でコメントが全部消えないように)。
- */
 export function createNiconiComments(
   renderer: IRenderer | HTMLCanvasElement,
   threads: V1Thread[],

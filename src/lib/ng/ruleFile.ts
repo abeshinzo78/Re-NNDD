@@ -1,11 +1,5 @@
 import type { NgMatchMode, NgRule, NgTargetType } from '$lib/stores/ngRules';
 
-// NG ルールのインポート / エクスポート用ファイル形式。
-
-/**
- * ヘッダー行付きの CSV を読む。列は target_type, match_mode, pattern, scope_ranking,
- * scope_search, scope_comment, note (順不同)。真偽値は "true" か "1"。
- */
 export function parseNgRulesCsv(text: string): Partial<NgRule>[] {
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   if (lines.length === 0) return [];
@@ -28,7 +22,6 @@ export function parseNgRulesCsv(text: string): Partial<NgRule>[] {
   return out;
 }
 
-/** CSV の 1 行を列に分ける。"..." の中のカンマと "" (二重引用符) を扱う */
 export function splitCsvRow(row: string): string[] {
   const out: string[] = [];
   let cur = '';
@@ -57,19 +50,16 @@ export function splitCsvRow(row: string): string[] {
   return out;
 }
 
-/** インポートするファイルを読む。拡張子が .csv なら CSV、それ以外は JSON 配列として扱う */
 export function parseNgRulesFile(fileName: string, text: string): Partial<NgRule>[] {
   return fileName.toLowerCase().endsWith('.csv')
     ? parseNgRulesCsv(text)
     : (JSON.parse(text) as Partial<NgRule>[]);
 }
 
-/** エクスポートする JSON */
 export function ngRulesExportJson(rules: NgRule[]): string {
   return JSON.stringify(rules, null, 2);
 }
 
-/** エクスポートファイル名 */
 export function ngRulesExportFileName(nowMs: number): string {
   return `nndd-ng-rules-${nowMs}.json`;
 }

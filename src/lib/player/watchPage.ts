@@ -75,7 +75,6 @@ function userPageQuery(kind: string, name: string, icon: string): string {
   return qs;
 }
 
-/** オンライン再生ページ (/video/[id]) の「戻る」リンク。遷移元を表す `from` パラメータから決める。 */
 export function onlineBackLink(url: URL): BackLink {
   const params = url.searchParams;
   switch (params.get('from')) {
@@ -115,7 +114,6 @@ export function onlineBackLink(url: URL): BackLink {
   }
 }
 
-/** ローカル再生ページ (/library/[id]) の「戻る」リンク。 */
 export function localBackLink(url: URL): BackLink {
   const from = url.searchParams.get('from');
   if (from === 'history') return HISTORY_BACK;
@@ -126,7 +124,6 @@ export function localBackLink(url: URL): BackLink {
   return LIBRARY_BACK;
 }
 
-/** 投稿者 (ユーザー / チャンネル) ページへのリンク。 */
 export function ownerPageHref(owner: WatchOwner): string {
   let href = `/user/${owner.id}?kind=${owner.kind}`;
   if (owner.nickname) href += `&name=${encodeURIComponent(owner.nickname)}`;
@@ -134,7 +131,6 @@ export function ownerPageHref(owner: WatchOwner): string {
   return href;
 }
 
-/** シリーズ内の動画へのリンク。再生ページの「戻る」でシリーズへ戻れるよう遷移元を付ける。 */
 export function seriesVideoHref(id: string, seriesId: number, seriesTitle: string): string {
   return `/video/${encodeURIComponent(id)}?from=series&seriesId=${seriesId}&seriesTitle=${encodeURIComponent(seriesTitle)}`;
 }

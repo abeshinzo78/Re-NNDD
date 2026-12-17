@@ -4,14 +4,11 @@ import {
   type SmartPlaylistFilter,
 } from '$lib/stores/smartPlaylists';
 
-/** スマートプレイリスト編集フォームの入力値 */
 export type SmartPlaylistDraft = {
   name: string;
   description: string;
   q: string;
-  /** カンマ区切り (すべて含む) */
   tagsAnd: string;
-  /** カンマ区切り (いずれかを含む) */
   tagsOr: string;
   uploaderId: string;
   uploaderType: 'user' | 'channel';
@@ -22,7 +19,6 @@ export type SmartPlaylistDraft = {
   limit: number | null;
 };
 
-/** 編集対象 (新規作成なら null) からフォームの初期値を作る */
 export function draftFromPlaylist(target: SmartPlaylist | null): SmartPlaylistDraft {
   const f: SmartPlaylistFilter = target?.filter ?? {};
   return {
@@ -41,7 +37,6 @@ export function draftFromPlaylist(target: SmartPlaylist | null): SmartPlaylistDr
   };
 }
 
-/** "a, b,,c" → ["a", "b", "c"] */
 export function parseCsv(s: string): string[] {
   return s
     .split(',')
@@ -49,7 +44,6 @@ export function parseCsv(s: string): string[] {
     .filter((t) => t.length > 0);
 }
 
-/** フォームの入力値から保存するフィルタ条件を作る */
 export function filterFromDraft(draft: SmartPlaylistDraft): SmartPlaylistFilter {
   return {
     q: draft.q,

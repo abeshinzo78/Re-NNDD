@@ -140,9 +140,6 @@
     rateOpen = false;
   }
 
-  // 再生位置の表示。currentTime は timeupdate を 200ms 間引いた値なので、そのままだと
-  // シークバーのつまみと時刻が 1 秒に数回しか動かずカクつく。再生中は直近の値から
-  // 再生速度ぶん外挿して毎フレーム進める (最大 0.5 秒先まで。次の値で取り直す)。
   let liveTime = $state(0);
   let anchorTime = 0;
   let anchorAt = 0;
@@ -151,8 +148,6 @@
     const isPaused = paused;
     anchorTime = t;
     anchorAt = performance.now();
-    // liveTime は rAF で毎フレーム書き換わるので、依存に入れない (入れると基準が毎フレーム
-    // 取り直されて外挿が効かなくなる)
     const shown = untrack(() => liveTime);
     if (isPaused || t < shown - 0.3 || t > shown + 0.3) liveTime = t;
   });
@@ -171,8 +166,6 @@
     return () => cancelAnimationFrame(id);
   });
 
-  // シークバーをドラッグしている間は、再生位置の更新でつまみが指の下から逃げないよう
-  // 表示をドラッグ中の値に固定する。
   let scrubbing = $state(false);
   let scrubValue = $state(0);
   let shownTime = $derived(scrubbing ? scrubValue : liveTime);
@@ -849,8 +842,6 @@
     flex-shrink: 0;
   }
 
-  /* ショートなど狭いプレイヤーでは、まとまりごとはみ出さないよう控えめにする
-     (区間リピートは I / O / L キーで操作できる) */
   @container (max-width: 520px) {
     .ab {
       display: none;

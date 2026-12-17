@@ -27,22 +27,16 @@ export type FrameLoopParams = {
 
 type TimelineHost = { timeline: Record<number, unknown[] | undefined> };
 
-/**
- * 整数境界付近の浮動小数点の丸め誤差だけを吸収してから切り上げる
- * (niconicomments-convert の frame-timing と同じ)。
- */
 function ceilWithRoundoff(value: number, scale: number): number {
   const nearest = Math.round(value);
   const tolerance = 4 * Number.EPSILON * Math.max(1, Math.abs(scale));
   return Math.abs(value - nearest) <= tolerance ? nearest : Math.ceil(value);
 }
 
-/** [start, end) に開始時刻が入るフレームの数。 */
 export function getFrameCount(start: number, end: number, fps: number): number {
   return ceilWithRoundoff((end - start) * fps, Math.max(Math.abs(start), Math.abs(end)) * fps);
 }
 
-/** frame 番目のフレームで描く vpos (1/100 秒)。29.97 などの非整数 fps でも累積誤差が出ない。 */
 export function getFrameVpos(frame: number, start: number, fps: number): number {
   const vpos = start * 100 + (frame * 100) / fps;
   return ceilWithRoundoff(vpos, vpos);
@@ -95,10 +89,6 @@ export async function runFrameLoop(p: FrameLoopParams): Promise<number> {
   return generated;
 }
 
-/**
- * 切り抜き位置の入力 ("分:秒.小数" または秒) を秒にする。空欄は undefined、
- * 解釈できない値は NaN (niconicomments-convert の str2time と同じ書式)。
- */
 export function parseClipTime(raw: string): number | undefined {
   const s = raw.trim();
   if (s === '') return undefined;
@@ -111,7 +101,6 @@ export function parseClipTime(raw: string): number | undefined {
   return Number.isFinite(t) && t >= 0 ? t : NaN;
 }
 
-/** 秒を "分:秒.小数2桁" に (niconicomments-convert の time2str と同じ書式)。 */
 export function formatClipTime(t: number | undefined): string {
   if (t === undefined || !Number.isFinite(t)) return '';
   return `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}`;
@@ -119,10 +108,6 @@ export function formatClipTime(t: number | undefined): string {
 
 export type ClipRange = { startSec?: number; endSec?: number };
 
-/**
- * 切り抜き範囲と FPS を検証する (niconicomments-convert の getConversionError 相当)。
- * 問題なければ null、あれば利用者向けのメッセージを返す。
- */
 export function validateBurnInRange(
   fps: number,
   durationSec: number,

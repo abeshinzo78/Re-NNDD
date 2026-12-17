@@ -129,7 +129,6 @@ export async function runBurnInExport(opts: BurnInExportOptions): Promise<BurnIn
 
   let nico: NiconiComments | null = null;
   try {
-    // PNG 化 (toBlob) を確実にするため、焼き込みは常に Canvas 2D で描く
     const renderer = createCommentRenderer(canvas, 'canvas2d');
     const target = renderer.canvas;
     const emptyPng = await canvasToPng(target);

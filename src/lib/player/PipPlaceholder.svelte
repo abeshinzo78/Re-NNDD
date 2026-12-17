@@ -6,7 +6,6 @@
     thumbnailUrl: string | null | undefined;
     videoId: string;
     text: string;
-    /** 説明文の下に並べる操作 (ボタンやリンク) */
     children: Snippet;
   };
 

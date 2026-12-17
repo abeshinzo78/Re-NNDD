@@ -74,15 +74,7 @@
   let stage = $state<HTMLDivElement | null>(null);
   let video = $state<HTMLVideoElement | null>(null);
   let commentLayer = $state<CommentLayer | undefined>();
-  // WebKit (GStreamer) ではシーク中にデコード途中のフレームが見えるので映像を隠す。
-  // Chromium (WebView2) は直前のフレームを保ったままシークするため、隠すとシークや
-  // シークバーのドラッグのたびに黒く点滅するだけなので隠さない。
   const maskWhileSeeking = isWebKitEngine();
-  // hls.js の ESM 版は workerPath を渡さないと Worker を使わず、セグメントの復号と
-  // トランスマックスをメインスレッドで行う (取得のたびに数十 ms 固まり、映像やコメントが
-  // カクつく)。Chromium (WebView2) では同梱の Worker と WebCrypto に任せる。
-  // WebKitGTK は SubtleCrypto の AES-CBC が壊れているため、従来どおり crypto.subtle を
-  // 隠してメインスレッドの JS AES を使う (Worker の中の crypto.subtle は隠せない)。
   const hlsWorkerPath = isWebKitEngine() ? null : hlsWorkerUrl;
   let audioEl = $state<HTMLAudioElement | null>(null);
   let hls: Hls | null = null;
@@ -236,8 +228,6 @@
       }
     }
 
-    // 縦横比の違う映像の余白は、プレイヤーの見た目どおり黒にする。映像が描けたかの判定
-    // (透明かどうか) の後で、描いた映像の背面に敷く。
     ctx.save();
     ctx.globalCompositeOperation = 'destination-over';
     ctx.fillStyle = '#000';

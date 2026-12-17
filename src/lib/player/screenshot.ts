@@ -1,6 +1,3 @@
-// スクリーンショット保存のための補助関数。
-
-/** 保存するファイル名: 「タイトル[動画ID]分-秒.png」 (ファイル名に使えない文字は _ に置き換える) */
 export function screenshotFileName(title: string, videoId: string, timeSec: number): string {
   const mm = String(Math.floor(timeSec / 60)).padStart(2, '0');
   const ss = String(Math.floor(timeSec % 60)).padStart(2, '0');
@@ -8,7 +5,6 @@ export function screenshotFileName(title: string, videoId: string, timeSec: numb
   return `${base}[${videoId || 'no-id'}]${mm}-${ss}.png`;
 }
 
-/** frameW×frameH の画像を縦横比を保ったまま w×h に収めるときの描画サイズ */
 export function containSize(
   frameW: number,
   frameH: number,
@@ -21,7 +17,6 @@ export function containSize(
   return { dw: Math.round(h * vr), dh: h };
 }
 
-/** 映像を描いたキャンバスが真っ白 (透明) でないか。縮小して不透明な画素があるかで判定する */
 export function canvasHasRenderedVideoPixels(canvas: HTMLCanvasElement): boolean {
   const probe = document.createElement('canvas');
   probe.width = 8;
