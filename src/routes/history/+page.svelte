@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { confirmDialog } from '$lib/dialogs';
   import {
     clearHistory,
     getHistory,
@@ -34,8 +35,8 @@
 
   let counts = $derived(countHistoryBySource(history));
 
-  function handleClear() {
-    if (confirm('履歴をすべて削除しますか？')) {
+  async function handleClear() {
+    if (await confirmDialog('履歴をすべて削除しますか？')) {
       clearHistory();
       history = [];
     }

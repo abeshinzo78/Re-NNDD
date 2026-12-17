@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { confirmDialog } from '$lib/dialogs';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import Player from '$lib/player/Player.svelte';
@@ -285,7 +286,7 @@
   openPipOnLeave(openPipForCurrentVideo);
 
   async function onDelete(id: string) {
-    if (!confirm('ライブラリから完全削除しますか？')) return;
+    if (!(await confirmDialog('ライブラリから完全削除しますか？'))) return;
     try {
       await deleteLibraryVideo(id);
       window.location.href = '/library';
@@ -326,7 +327,7 @@
   }
 
   async function onRefetch(vid: string) {
-    if (!confirm('niconico から最新のコメントを再取得しますか？')) return;
+    if (!(await confirmDialog('niconico から最新のコメントを再取得しますか？'))) return;
     snapshotLoading = true;
     snapshotMessage = null;
     try {
@@ -342,7 +343,7 @@
   }
 
   async function onDeleteSnapshot(snapId: number) {
-    if (!confirm('このスナップショットを削除しますか？')) return;
+    if (!(await confirmDialog('このスナップショットを削除しますか？'))) return;
     try {
       await deleteCommentSnapshot(snapId);
       await loadSnapshots(videoId);

@@ -1,4 +1,5 @@
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { confirmDialog } from '$lib/dialogs';
 import { pluginInstallFromZip, pluginListInstalled, pluginUninstall } from '$lib/plugins/api';
 import { disablePlugin, enablePlugin } from '$lib/plugins/host';
 import type { PluginInfo } from '$lib/plugins/types';
@@ -56,7 +57,10 @@ export class PluginManager {
   }
 
   async uninstall(info: PluginInfo) {
-    if (!confirm(`プラグイン「${info.name}」をアンインストールします。よろしいですか?`)) return;
+    if (
+      !(await confirmDialog(`プラグイン「${info.name}」をアンインストールします。よろしいですか?`))
+    )
+      return;
     this.busyId = info.pluginId;
     this.message = null;
     try {
@@ -95,7 +99,9 @@ export class PluginManager {
     } catch (e) {
       const msg = String(e);
       if (msg.includes('already installed')) {
-        if (confirm('同じ ID のプラグインが既にインストールされています。上書きしますか?')) {
+        if (
+          await confirmDialog('同じ ID のプラグインが既にインストールされています。上書きしますか?')
+        ) {
           try {
             const selected = await pickPluginZip();
             if (selected === null) return;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { confirmDialog } from '$lib/dialogs';
   import {
     cancelDownload,
     clearFinishedDownloads,
@@ -58,8 +59,7 @@
   }
 
   async function onCancel(item: DownloadQueueItem) {
-    const ok = confirm(`${item.videoId} のジョブを削除しますか？`);
-    if (!ok) return;
+    if (!(await confirmDialog(`${item.videoId} のジョブを削除しますか？`))) return;
     try {
       await cancelDownload(item.id);
       await refresh();
