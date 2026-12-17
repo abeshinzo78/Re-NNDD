@@ -9,10 +9,12 @@ export class OwnerListTab<T> {
   expandedId = $state<string | null>(null);
   videos = $state<UserVideoItem[]>([]);
   videosLoading = $state(false);
+  videosError = $state<string | null>(null);
 
   #currentUserId: () => string;
   #fetchList: (userId: string) => Promise<{ items: T[] }>;
   #fetchVideos: (id: string) => Promise<{ items: UserVideoItem[] }>;
+  #videosRequest = 0;
 
   constructor(
     currentUserId: () => string,
@@ -43,8 +45,11 @@ export class OwnerListTab<T> {
   }
 
   collapse() {
+    this.#videosRequest += 1;
     this.expandedId = null;
     this.videos = [];
+    this.videosLoading = false;
+    this.videosError = null;
   }
 
   async toggle(id: string) {
@@ -52,15 +57,20 @@ export class OwnerListTab<T> {
       this.collapse();
       return;
     }
+    const request = ++this.#videosRequest;
     this.expandedId = id;
+    this.videos = [];
+    this.videosError = null;
     this.videosLoading = true;
     try {
       const resp = await this.#fetchVideos(id);
+      if (request !== this.#videosRequest) return;
       this.videos = resp.items;
-    } catch {
-      this.videos = [];
+    } catch (e) {
+      if (request !== this.#videosRequest) return;
+      this.videosError = String(e);
     } finally {
-      this.videosLoading = false;
+      if (request === this.#videosRequest) this.videosLoading = false;
     }
   }
 }

@@ -48,10 +48,15 @@
   let sortKey = $state<SortKey>('registeredAt');
   let sortOrder = $state<SortOrder>('desc');
 
+  let videosRequest = 0;
+
   async function loadVideos(reset = false) {
     if (!userId) return;
+    const request = reset ? ++videosRequest : videosRequest;
+    const requestedPage = reset ? 1 : currentPage;
     if (reset) {
       loading = true;
+      loadingMore = false;
       error = null;
       items = [];
       currentPage = 1;
@@ -63,24 +68,24 @@
       const resp = await fetchUserVideos(
         kind,
         userId,
-        reset ? 1 : currentPage,
+        requestedPage,
         PAGE_SIZE,
         sortKey,
         sortOrder,
       );
-      if (reset) {
-        items = resp.items;
-      } else {
-        items = [...items, ...resp.items];
-      }
+      if (request !== videosRequest) return;
+      items = reset ? resp.items : [...items, ...resp.items];
       totalCount = resp.totalCount;
       if (resp.ownerName) fetchedName = resp.ownerName;
-      currentPage = (reset ? 1 : currentPage) + 1;
+      currentPage = requestedPage + 1;
     } catch (e) {
+      if (request !== videosRequest) return;
       error = String(e);
     } finally {
-      loading = false;
-      loadingMore = false;
+      if (request === videosRequest) {
+        loading = false;
+        loadingMore = false;
+      }
     }
   }
 
@@ -438,6 +443,8 @@
             <div class="expanded-list">
               {#if mylistTab.videosLoading}
                 <div class="muted">読み込み中…</div>
+              {:else if mylistTab.videosError}
+                <div class="error">エラー: {mylistTab.videosError}</div>
               {:else if mylistTab.videos.length === 0}
                 <div class="muted">動画が見つかりませんでした。</div>
               {:else}
@@ -486,6 +493,8 @@
             <div class="expanded-list">
               {#if seriesTab.videosLoading}
                 <div class="muted">読み込み中…</div>
+              {:else if seriesTab.videosError}
+                <div class="error">エラー: {seriesTab.videosError}</div>
               {:else if seriesTab.videos.length === 0}
                 <div class="muted">動画が見つかりませんでした。</div>
               {:else}
