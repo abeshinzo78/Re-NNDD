@@ -72,6 +72,14 @@ fn sort_order(order: &str) -> Result<&'static str, LibraryError> {
     }
 }
 
+fn like_contains(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
 fn fts_phrase(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
@@ -208,12 +216,12 @@ fn video_filters(q: &LibraryQuery, params: &mut SqlParams) -> Vec<String> {
     let mut sql_where = vec!["v.video_path IS NOT NULL".to_string()];
 
     if let Some(text) = q.q.as_deref().filter(|text| !text.is_empty()) {
-        let p = params.bind(format!("%{text}%"));
+        let p = params.bind(like_contains(text));
         if text.chars().count() >= 3 {
             let p2 = params.bind(fts_phrase(text));
             sql_where.push(format!(
-                "(v.title LIKE ?{p} OR EXISTS (\
-                   SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p}\
+                "(v.title LIKE ?{p} ESCAPE '\\' OR EXISTS (\
+                   SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p} ESCAPE '\\'\
                  ) OR EXISTS (\
                    SELECT 1 FROM comments_fts fts \
                    JOIN comments c ON c.id = fts.rowid \
@@ -224,8 +232,8 @@ fn video_filters(q: &LibraryQuery, params: &mut SqlParams) -> Vec<String> {
             ));
         } else {
             sql_where.push(format!(
-                "(v.title LIKE ?{p} OR EXISTS (\
-                   SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p}\
+                "(v.title LIKE ?{p} ESCAPE '\\' OR EXISTS (\
+                   SELECT 1 FROM tags t WHERE t.video_id = v.id AND t.name LIKE ?{p} ESCAPE '\\'\
                  ))",
             ));
         }
@@ -1032,6 +1040,49 @@ mod tests {
         .unwrap();
         assert_eq!(result.total_count, 1);
         assert_eq!(result.items[0].id, "sm1");
+    }
+
+    #[test]
+    fn text_search_treats_like_wildcards_literally() {
+        let mut conn = setup();
+        for (id, title) in [
+            ("sm1", "A_B"),
+            ("sm2", "AxB"),
+            ("sm3", "100%"),
+            ("sm4", "1000"),
+            ("sm5", "C:\\dir"),
+        ] {
+            ingest_downloaded(
+                &mut conn,
+                &IngestPayload {
+                    video: &video(id, title, 60, None, None, None, None),
+                    tags: &[],
+                    comments: &[],
+                },
+            )
+            .unwrap();
+        }
+        let ids = |q: &str| -> Vec<String> {
+            let mut ids: Vec<String> = query_videos(
+                &conn,
+                &LibraryQuery {
+                    q: Some(q.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|v| v.id)
+            .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids("_"), vec!["sm1"]);
+        assert_eq!(ids("A_B"), vec!["sm1"]);
+        assert_eq!(ids("%"), vec!["sm3"]);
+        assert_eq!(ids("100"), vec!["sm3", "sm4"]);
+        assert_eq!(ids("\\"), vec!["sm5"]);
     }
 
     #[test]
