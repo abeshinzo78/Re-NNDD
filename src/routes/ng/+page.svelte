@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { confirmDialog } from '$lib/dialogs';
   import {
     addNgRule,
     clearAllNgRules,
@@ -109,13 +110,13 @@
     nNote = '';
   }
 
-  function onDelete(id: string) {
-    if (!confirm('このルールを削除しますか？')) return;
+  async function onDelete(id: string) {
+    if (!(await confirmDialog('このルールを削除しますか？'))) return;
     deleteNgRule(id);
   }
 
-  function onClearAll() {
-    if (!confirm(`全 ${rules.length} 件のルールを削除しますか？`)) return;
+  async function onClearAll() {
+    if (!(await confirmDialog(`全 ${rules.length} 件のルールを削除しますか？`))) return;
     clearAllNgRules();
   }
 

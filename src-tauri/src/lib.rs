@@ -60,6 +60,9 @@ pub fn run() {
             {
                 let conn = library.blocking_lock();
                 session.load_from_db(&conn);
+                if let Err(e) = crate::library::queue::pause_interrupted(&conn) {
+                    tracing::warn!(error = %e, "failed to pause interrupted downloads");
+                }
             }
 
             app.manage(Arc::clone(&library));

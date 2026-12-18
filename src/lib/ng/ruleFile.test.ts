@@ -45,6 +45,19 @@ describe('parseNgRulesCsv', () => {
     ]);
   });
 
+  test('keeps line breaks and commas inside a quoted field in one rule', () => {
+    const csv = [
+      'target_type,match_mode,pattern,note',
+      'comment_body,exact,foo,"A, 1',
+      'B"',
+      'comment_user,exact,u1,',
+    ].join('\r\n');
+    const rules = parseNgRulesCsv(csv);
+    expect(rules).toHaveLength(2);
+    expect(rules[0]).toMatchObject({ pattern: 'foo', note: 'A, 1\r\nB' });
+    expect(rules[1]).toMatchObject({ targetType: 'comment_user', pattern: 'u1' });
+  });
+
   test('empty input', () => {
     expect(parseNgRulesCsv('\n \n')).toEqual([]);
     expect(parseNgRulesCsv('pattern,target_type')).toEqual([]);

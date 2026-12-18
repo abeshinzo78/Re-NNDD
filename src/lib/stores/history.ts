@@ -1,4 +1,9 @@
-export type HistorySource = 'online' | 'local';
+import type { LocalPlaybackPayload } from '$lib/api';
+import type { PlaybackPayload } from '$lib/player/types';
+import { readJson, storage, writeJson } from './localStorageJson';
+import type { QueueSource } from './playbackQueue';
+
+export type HistorySource = QueueSource;
 
 export type HistoryItem = {
   videoId: string;
@@ -13,54 +18,56 @@ export type HistoryItem = {
 
 const HISTORY_KEY = 'nndd_play_history';
 
-export function getHistory(): HistoryItem[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const data = localStorage.getItem(HISTORY_KEY);
-    if (!data) return [];
-    const parsed = JSON.parse(data);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
+export const getHistory = (): HistoryItem[] =>
+  readJson(
+    HISTORY_KEY,
+    () => [],
+    (p) => (Array.isArray(p) ? p : []),
+  );
 
-function withoutEntry(list: HistoryItem[], videoId: string, source?: HistorySource): HistoryItem[] {
-  const s = source ?? 'online';
-  return list.filter((h) => !(h.videoId === videoId && (h.source ?? 'online') === s));
+const withoutEntry = (list: HistoryItem[], videoId: string, source?: HistorySource) =>
+  list.filter((h) => !(h.videoId === videoId && (h.source ?? 'online') === (source ?? 'online')));
+
+function save(failure: string, next: () => HistoryItem[]) {
+  try {
+    writeJson(HISTORY_KEY, next());
+  } catch (e) {
+    console.warn(failure, e);
+  }
 }
 
 export function addHistory(item: Omit<HistoryItem, 'playedAt'>) {
-  if (typeof window === 'undefined') return;
-  try {
-    const current = getHistory();
-    const newSource = item.source ?? 'online';
-    const filtered = withoutEntry(current, item.videoId, newSource);
-    filtered.unshift({
-      ...item,
-      source: newSource,
-      playedAt: Date.now(),
-    });
-    if (filtered.length > 500) {
-      filtered.length = 500;
-    }
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(filtered));
-  } catch (e) {
-    console.warn('Failed to save history', e);
-  }
+  save('Failed to save history', () => {
+    const source = item.source ?? 'online';
+    const filtered = withoutEntry(getHistory(), item.videoId, source);
+    filtered.unshift({ ...item, source, playedAt: Date.now() });
+    if (filtered.length > 500) filtered.length = 500;
+    return filtered;
+  });
 }
 
-export function clearHistory() {
-  if (typeof window === 'undefined') return;
-  localStorage.removeItem(HISTORY_KEY);
-}
+export const addOnlineHistory = (p: PlaybackPayload) =>
+  addHistory({
+    videoId: p.video.id,
+    title: p.video.title,
+    thumbnailUrl: p.video.thumbnailUrl,
+    uploaderName: p.owner?.nickname,
+    duration: p.video.duration,
+    viewCount: p.video.viewCount,
+  });
 
-export function removeHistoryItem(videoId: string, source?: HistorySource) {
-  if (typeof window === 'undefined') return;
-  try {
-    const filtered = withoutEntry(getHistory(), videoId, source);
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(filtered));
-  } catch (e) {
-    console.warn('Failed to remove history item', e);
-  }
-}
+export const addLocalHistory = (p: LocalPlaybackPayload) =>
+  addHistory({
+    videoId: p.videoId,
+    title: p.title,
+    thumbnailUrl: p.thumbnailUrl ?? undefined,
+    uploaderName: p.uploaderName ?? undefined,
+    duration: p.durationSec,
+    viewCount: p.viewCount ?? undefined,
+    source: 'local',
+  });
+
+export const clearHistory = () => storage()?.removeItem(HISTORY_KEY);
+
+export const removeHistoryItem = (videoId: string, source?: HistorySource) =>
+  save('Failed to remove history item', () => withoutEntry(getHistory(), videoId, source));

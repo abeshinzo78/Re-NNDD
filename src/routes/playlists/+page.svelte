@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { alertDialog, confirmDialog } from '$lib/dialogs';
   import { goto, replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import {
@@ -105,9 +106,13 @@
     editingName = '';
   }
 
-  function onDelete(m: Mylist) {
+  async function onDelete(m: Mylist) {
     if (m.builtin) return;
-    if (!confirm(`「${m.name}」を削除しますか？(${m.items.length} 件の動画リンクも消えます)`))
+    if (
+      !(await confirmDialog(
+        `「${m.name}」を削除しますか？(${m.items.length} 件の動画リンクも消えます)`,
+      ))
+    )
       return;
     deleteMylist(m.id);
   }
@@ -162,7 +167,7 @@
   function saveEditor() {
     const name = editorDraft.name.trim();
     if (!name) {
-      alert('名前を入力してください');
+      void alertDialog('名前を入力してください');
       return;
     }
     const filter = filterFromDraft(editorDraft);
@@ -178,8 +183,8 @@
     closeEditor();
   }
 
-  function onDeleteSmart(p: SmartPlaylist) {
-    if (!confirm(`スマートプレイリスト「${p.name}」を削除しますか?`)) return;
+  async function onDeleteSmart(p: SmartPlaylist) {
+    if (!(await confirmDialog(`スマートプレイリスト「${p.name}」を削除しますか?`))) return;
     deleteSmartPlaylist(p.id);
   }
 </script>
@@ -343,7 +348,8 @@
     </div>
   {:else}
     <p class="muted">
-      フィルタ条件を保存しておくと、開いた時点のライブラリから動的にプレイリストを生成します。
+      フィルタ条件を保存しておくと、開いた時点の niconico
+      から条件に合う動画を集めてプレイリストを作ります。
     </p>
 
     <div class="smart-toolbar">

@@ -1,22 +1,18 @@
 import {
-  addNgRule,
+  addRankingNgRule,
   type NgMatchMode,
   type NgTagKind,
   type NgTargetType,
 } from '$lib/stores/ngRules';
 
-/** 改行区切り */
 export const LINE_SEPARATED = /\r?\n/;
-/** 改行・カンマ・読点区切り */
 export const LIST_SEPARATED = /\r?\n|,|、/;
-/** 改行・カンマ・読点・空白区切り */
 export const WORD_SEPARATED = /\r?\n|,|、|\s+/;
 
 export function isNumericId(s: string): boolean {
   return /^\d+$/.test(s);
 }
 
-/** 一括入力を区切って前後の空白を除き、受け付ける値だけを返す */
 export function splitBulkInput(
   text: string,
   separator: RegExp,
@@ -30,21 +26,16 @@ export function splitBulkInput(
 
 type RankingNgInputOptions = {
   targetType: NgTargetType;
-  /** 一致方法の初期値 */
   mode: NgMatchMode;
-  /** 一括入力の区切り */
   separator: RegExp;
-  /** 追加できる値か (空文字などを弾く) */
   accept: (s: string) => boolean;
 };
 
-/** ランキング NG 設定パネルの 1 種類分の入力欄 (単体追加と一括追加) */
 export class RankingNgInput {
   input = $state('');
   bulkOpen = $state(false);
   bulkText = $state('');
   mode = $state<NgMatchMode>('exact');
-  /** タグ NG でのみ使う */
   tagKind = $state<NgTagKind>('both');
   #opts: RankingNgInputOptions;
 
@@ -63,7 +54,7 @@ export class RankingNgInput {
       scopeComment: false,
       enabled: true,
     };
-    addNgRule(this.#opts.targetType === 'tag' ? { ...rule, tagKind: this.tagKind } : rule);
+    addRankingNgRule(this.#opts.targetType === 'tag' ? { ...rule, tagKind: this.tagKind } : rule);
   }
 
   add() {

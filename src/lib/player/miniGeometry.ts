@@ -1,5 +1,3 @@
-// ミニプレイヤーの位置と大きさの計算。高さは幅と 16:9 の縦横比から決まる。
-
 export type MiniGeometry = {
   x: number;
   y: number;
@@ -41,10 +39,8 @@ export function snapGeometry(g: MiniGeometry, vw: number, vh: number): MiniGeome
   };
 }
 
-/** ドラッグ開始時のポインタ位置 (x, y) とミニプレイヤーの位置 (gx, gy) */
 export type DragStart = { x: number; y: number; gx: number; gy: number };
 
-/** ドラッグで動かした位置。画面の外へは出さない */
 export function draggedGeometry(
   start: DragStart,
   clientX: number,
@@ -61,10 +57,8 @@ export function draggedGeometry(
   return { width, x: nx, y: ny };
 }
 
-/** リサイズ開始時の状態。w は開始時の幅 */
 export type ResizeStart = DragStart & { w: number };
 
-/** 左上の角をドラッグしてリサイズしたときの位置と幅 (右下の角を固定する) */
 export function resizedGeometry(
   start: ResizeStart,
   clientX: number,
@@ -83,7 +77,6 @@ export function resizedGeometry(
   return { width: newW, x: nx, y: ny };
 }
 
-/** ウィンドウの大きさが変わったとき、画面に収まるよう幅と位置を直す */
 export function fitGeometryToViewport(g: MiniGeometry, vw: number, vh: number): MiniGeometry {
   const w = clampWidth(Math.min(g.width, Math.max(MIN_WIDTH, vw - MARGIN * 2)));
   const h = w / ASPECT_RATIO;

@@ -1,6 +1,70 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
-import { SETTING_DEFS, type SettingDef } from './settings.svelte';
+import { flushSync } from 'svelte';
+import { describe, expect, it, vi } from 'vitest';
+
+const api = vi.hoisted(() => ({
+  getSettings: vi.fn(async () => ({ 'playback.default_rate': '1.5', 'comment.mode': 'flash' })),
+  setSettingRaw: vi.fn(async () => {}),
+  deleteSettingRaw: vi.fn(async () => {}),
+}));
+vi.mock('$lib/api', () => api);
+
+import {
+  get,
+  getNum,
+  isLoaded,
+  loadSettings,
+  setSetting,
+  SETTING_DEFS,
+  type SettingDef,
+} from './settings.svelte';
+
+describe('loadSettings', () => {
+  it('updates readers of isLoaded() when loading finishes', async () => {
+    const seen: boolean[] = [];
+    const cleanup = $effect.root(() => {
+      $effect(() => {
+        seen.push(isLoaded());
+      });
+    });
+    flushSync();
+    await loadSettings();
+    flushSync();
+    cleanup();
+    expect(seen).toEqual([false, true]);
+  });
+
+  it('reads numeric select settings as numbers', async () => {
+    await loadSettings();
+    expect(get('playback.default_rate')).toBe(1.5);
+    expect(getNum('playback.default_rate')).toBe(1.5);
+    expect(get('comment.mode')).toBe('flash');
+    await setSetting('playback.default_rate', '1.0');
+    expect(get('playback.default_rate')).toBe(1);
+    await setSetting('playback.default_rate', 'abc');
+    expect(get('playback.default_rate')).toBe(1);
+    await setSetting('playback.default_rate', '');
+    expect(get('playback.default_rate')).toBe(1);
+  });
+});
+
+describe('loadSettings after a failure', () => {
+  it('asks again on the next call and shares one request between concurrent callers', async () => {
+    vi.resetModules();
+    api.getSettings.mockClear();
+    api.getSettings.mockRejectedValueOnce(new Error('db busy'));
+    const fresh = await import('./settings.svelte');
+
+    await expect(fresh.loadSettings()).rejects.toThrow('db busy');
+    expect(fresh.isLoaded()).toBe(true);
+
+    const first = fresh.loadSettings();
+    expect(fresh.loadSettings()).toBe(first);
+    await first;
+    expect(api.getSettings).toHaveBeenCalledTimes(2);
+    expect(fresh.get('playback.default_rate')).toBe(1.5);
+  });
+});
 
 describe('SETTING_DEFS (regression guard for plugin system)', () => {
   it('has exactly the expected number of built-in settings', () => {

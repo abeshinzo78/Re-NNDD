@@ -56,13 +56,35 @@ pub fn ingest_downloaded(
     conn: &mut Connection,
     payload: &IngestPayload<'_>,
 ) -> Result<i64, LibraryError> {
+    ingest(conn, payload.video, payload.tags, Some(payload.comments))
+}
+
+pub fn ingest_downloaded_without_comments(
+    conn: &mut Connection,
+    video: &VideoRecord,
+    tags: &[TagRecord],
+) -> Result<i64, LibraryError> {
+    ingest(conn, video, tags, None)
+}
+
+fn ingest(
+    conn: &mut Connection,
+    video: &VideoRecord,
+    tags: &[TagRecord],
+    comments: Option<&[CommentRecord]>,
+) -> Result<i64, LibraryError> {
     let tx = conn.transaction()?;
     let now = now_unix_secs();
 
-    upsert_video_with_tx(&tx, payload.video, now)?;
-    replace_tags_with_tx(&tx, &payload.video.id, "official", payload.tags)?;
-    let snapshot_id =
-        snapshots::insert_snapshot(&tx, &payload.video.id, payload.comments, None, now)?;
+    upsert_video_with_tx(&tx, video, now)?;
+    replace_tags_with_tx(&tx, &video.id, "official", tags)?;
+    let snapshot_id = match comments {
+        Some(comments) => snapshots::insert_snapshot(&tx, &video.id, comments, None, now)?,
+        None => match snapshots::latest_snapshot_id(&tx, &video.id) {
+            Some(latest) => latest,
+            None => snapshots::insert_snapshot(&tx, &video.id, &[], None, now)?,
+        },
+    };
 
     tx.commit()?;
     Ok(snapshot_id)
@@ -333,6 +355,39 @@ mod tests {
                 posted_at: Some(1_700_000_011),
             },
         ]
+    }
+
+    #[test]
+    fn ingest_without_comments_keeps_the_stored_comments_as_latest() {
+        let mut conn = setup();
+        let video = sample_video();
+        let comments = sample_comments();
+        let first = ingest_downloaded(
+            &mut conn,
+            &IngestPayload {
+                video: &video,
+                tags: &[],
+                comments: &comments,
+            },
+        )
+        .unwrap();
+
+        let kept = ingest_downloaded_without_comments(&mut conn, &video, &sample_tags()).unwrap();
+        assert_eq!(kept, first);
+        let list = snapshots::list_snapshots(&conn, "sm9").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].comment_count, comments.len() as i64);
+    }
+
+    #[test]
+    fn ingest_without_comments_records_an_empty_snapshot_for_a_new_video() {
+        let mut conn = setup();
+        let snap = ingest_downloaded_without_comments(&mut conn, &sample_video(), &[]).unwrap();
+        let list = snapshots::list_snapshots(&conn, "sm9").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, snap);
+        assert_eq!(list[0].comment_count, 0);
+        assert!(get_video(&conn, "sm9").unwrap().is_some());
     }
 
     #[test]

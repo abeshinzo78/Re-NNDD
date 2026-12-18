@@ -1,29 +1,21 @@
 import type { UserVideoItem } from '$lib/api';
 
-/**
- * ユーザーページの「マイリスト」「シリーズ」タブの状態。
- * 一覧の読み込みと、開いた 1 件の動画一覧の読み込みを受け持つ。
- */
 export class OwnerListTab<T> {
   items = $state<T[]>([]);
   loading = $state(false);
   error = $state<string | null>(null);
-  /** 一覧を読み込み済みのユーザー ID (失敗した場合も含む) */
   loadedFor = $state<string | null>(null);
 
   expandedId = $state<string | null>(null);
   videos = $state<UserVideoItem[]>([]);
   videosLoading = $state(false);
+  videosError = $state<string | null>(null);
 
   #currentUserId: () => string;
   #fetchList: (userId: string) => Promise<{ items: T[] }>;
   #fetchVideos: (id: string) => Promise<{ items: UserVideoItem[] }>;
+  #videosRequest = 0;
 
-  /**
-   * @param currentUserId 表示中のユーザー ID。読み込み中に別ユーザーへ移ったら結果を捨てる
-   * @param fetchList ユーザーの一覧を取得する
-   * @param fetchVideos 一覧の 1 件に含まれる動画を取得する
-   */
   constructor(
     currentUserId: () => string,
     fetchList: (userId: string) => Promise<{ items: T[] }>,
@@ -52,27 +44,33 @@ export class OwnerListTab<T> {
     }
   }
 
-  /** 開いている項目を閉じる */
   collapse() {
+    this.#videosRequest += 1;
     this.expandedId = null;
     this.videos = [];
+    this.videosLoading = false;
+    this.videosError = null;
   }
 
-  /** 項目を開いて動画一覧を読み込む。既に開いていれば閉じる */
   async toggle(id: string) {
     if (this.expandedId === id) {
       this.collapse();
       return;
     }
+    const request = ++this.#videosRequest;
     this.expandedId = id;
+    this.videos = [];
+    this.videosError = null;
     this.videosLoading = true;
     try {
       const resp = await this.#fetchVideos(id);
+      if (request !== this.#videosRequest) return;
       this.videos = resp.items;
-    } catch {
-      this.videos = [];
+    } catch (e) {
+      if (request !== this.#videosRequest) return;
+      this.videosError = String(e);
     } finally {
-      this.videosLoading = false;
+      if (request === this.#videosRequest) this.videosLoading = false;
     }
   }
 }

@@ -8,6 +8,12 @@ pub struct SearchQuery {
     pub fields: Vec<SearchField>,
     #[serde(default)]
     pub filters: Vec<FilterClause>,
+    #[serde(
+        default,
+        rename = "jsonFilter",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub json_filter: Option<JsonFilter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<SortSpec>,
     #[serde(default)]
@@ -33,6 +39,7 @@ impl SearchQuery {
             targets,
             fields: Vec::new(),
             filters: Vec::new(),
+            json_filter: None,
             sort: None,
             offset: 0,
             limit: default_limit(),
@@ -140,6 +147,35 @@ pub struct FilterClause {
     pub field: SearchField,
     pub op: FilterOp,
     pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum JsonFilter {
+    Equal { field: SearchField, value: String },
+    And { filters: Vec<JsonFilter> },
+    Or { filters: Vec<JsonFilter> },
+}
+
+impl JsonFilter {
+    pub fn to_api_value(&self) -> serde_json::Value {
+        match self {
+            Self::Equal { field, value } => serde_json::json!({
+                "type": "equal",
+                "field": field.as_str(),
+                "value": value,
+            }),
+            Self::And { filters } => Self::group("and", filters),
+            Self::Or { filters } => Self::group("or", filters),
+        }
+    }
+
+    fn group(kind: &str, filters: &[JsonFilter]) -> serde_json::Value {
+        serde_json::json!({
+            "type": kind,
+            "filters": filters.iter().map(Self::to_api_value).collect::<Vec<_>>(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

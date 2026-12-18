@@ -42,6 +42,7 @@ const MAX_TOTAL_BYTES: u64 = 200 * 1024 * 1024;
 pub struct InstallResult {
     pub manifest: PluginManifest,
     pub installed_at: PathBuf,
+    pub previous: Option<PathBuf>,
 }
 
 const MAX_ZIP_FILE_BYTES: u64 = MAX_TOTAL_BYTES;
@@ -103,12 +104,34 @@ pub fn install_from_zip_bytes(
     }
 
     let backup = plugins_root.join(format!("{}.bak~{}", manifest.id, suffix));
-    swap_into_place(&tmp, &target, &backup)?;
+    let previous = swap_into_place(&tmp, &target, &backup)?;
 
     Ok(InstallResult {
         manifest,
         installed_at: target,
+        previous,
     })
+}
+
+pub fn finish_install(result: &InstallResult) {
+    let Some(previous) = result.previous.as_deref() else {
+        return;
+    };
+    let _guard = INSTALL_MUTEX.lock();
+    if let Err(e) = std::fs::remove_dir_all(previous) {
+        tracing::warn!(path = %previous.display(), error = %e, "removing the replaced plugin dir failed");
+    }
+}
+
+pub fn rollback_install(result: &InstallResult) -> Result<(), InstallError> {
+    let _guard = INSTALL_MUTEX.lock();
+    if result.installed_at.exists() {
+        std::fs::remove_dir_all(&result.installed_at)?;
+    }
+    if let Some(previous) = result.previous.as_deref() {
+        std::fs::rename(previous, &result.installed_at)?;
+    }
+    Ok(())
 }
 
 fn contains_file<R: Read + std::io::Seek>(
@@ -163,7 +186,11 @@ fn extract_all<R: Read + std::io::Seek>(
     Ok(())
 }
 
-fn swap_into_place(tmp: &Path, target: &Path, backup: &Path) -> Result<(), InstallError> {
+fn swap_into_place(
+    tmp: &Path,
+    target: &Path,
+    backup: &Path,
+) -> Result<Option<PathBuf>, InstallError> {
     let backup = if target.exists() {
         if backup.exists() {
             std::fs::remove_dir_all(backup)?;
@@ -185,10 +212,7 @@ fn swap_into_place(tmp: &Path, target: &Path, backup: &Path) -> Result<(), Insta
         return Err(InstallError::Io(e));
     }
 
-    if let Some(bk) = backup {
-        let _ = std::fs::remove_dir_all(bk);
-    }
-    Ok(())
+    Ok(backup.map(Path::to_path_buf))
 }
 
 pub fn cleanup_stale_dirs(plugins_root: &Path) {
@@ -461,12 +485,54 @@ mod tests {
         let r2 = install_from_zip_bytes(tmp.path(), &v2, true, "0.1.0").unwrap();
         let written_v2 = std::fs::read_to_string(r2.installed_at.join("index.js")).unwrap();
         assert_eq!(written_v2, "export const v = 2;");
+        assert!(r2.previous.as_deref().is_some_and(Path::exists));
+        finish_install(&r2);
         let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
             .filter(|n| n.contains(".bak~") || n.contains(".tmp~"))
             .collect();
         assert!(leftovers.is_empty(), "leftover dirs: {leftovers:?}");
+    }
+
+    #[test]
+    fn rolling_back_a_replace_restores_the_previous_version() {
+        let tmp = TempDir::new().unwrap();
+        let v1 = zip_with(&[
+            ("manifest.json", &manifest_bytes("com.example.back")),
+            ("index.js", b"export const v = 1;"),
+        ]);
+        let v2 = zip_with(&[
+            ("manifest.json", &manifest_bytes("com.example.back")),
+            ("index.js", b"export const v = 2;"),
+        ]);
+        let r1 = install_from_zip_bytes(tmp.path(), &v1, false, "0.1.0").unwrap();
+        assert!(r1.previous.is_none());
+        let r2 = install_from_zip_bytes(tmp.path(), &v2, true, "0.1.0").unwrap();
+
+        rollback_install(&r2).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(r1.installed_at.join("index.js")).unwrap(),
+            "export const v = 1;"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .filter(|n| n.contains(".bak~") || n.contains(".tmp~"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover dirs: {leftovers:?}");
+    }
+
+    #[test]
+    fn rolling_back_a_fresh_install_removes_it() {
+        let tmp = TempDir::new().unwrap();
+        let body = zip_with(&[
+            ("manifest.json", &manifest_bytes("com.example.fresh")),
+            ("index.js", b""),
+        ]);
+        let res = install_from_zip_bytes(tmp.path(), &body, false, "0.1.0").unwrap();
+        rollback_install(&res).unwrap();
+        assert!(!res.installed_at.exists());
     }
 
     #[test]

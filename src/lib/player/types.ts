@@ -1,8 +1,6 @@
-export type VideoTag = {
-  name: string;
-  isLocked: boolean;
-  isCategory: boolean;
-};
+import type { VideoTagInfo } from '../api/watch';
+
+export type VideoTag = VideoTagInfo & { isCategory: boolean };
 
 export type WatchVideoMeta = {
   id: string;
@@ -37,7 +35,6 @@ export type NvCommentSetup = {
   server: string;
   threadKey: string;
   params: unknown;
-  /** threadKey を取り直すための動画 ID (Rust 側が付ける。古いデータには無い) */
   videoId?: string;
 };
 

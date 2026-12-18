@@ -10,9 +10,7 @@ export type ShortSortKey =
   | 'mylistCount'
   | 'likeCount';
 
-/** 通常ランキングの 1 ページの件数 */
 export const RANKING_PAGE_SIZE = 100;
-/** ショートランキングの 1 ページの件数 */
 export const SHORT_RANKING_PAGE_SIZE = 50;
 
 export const RANKING_GENRES: { value: GenreName; label: string }[] = [
@@ -58,7 +56,6 @@ export const SHORT_RANKING_SORTS: { value: ShortSortKey; label: string }[] = [
   { value: 'likeCount', label: 'いいね数' },
 ];
 
-/** ショートランキングで指定できるジャンルと API に渡す値 (総合は空文字) */
 const SHORT_GENRE_MAP: Partial<Record<GenreName, string>> = {
   all: '',
   anime: 'anime',
@@ -76,30 +73,25 @@ const SHORT_GENRE_MAP: Partial<Record<GenreName, string>> = {
   other: 'other',
 };
 
-/** ショートランキングでも指定できるジャンルか */
 export function isShortGenre(genre: GenreName): boolean {
   return genre in SHORT_GENRE_MAP;
 }
 
-/** ショートランキング API に渡すジャンル。総合や未対応ジャンルは null */
 export function shortGenreParam(genre: GenreName): string | null {
   const apiGenre = SHORT_GENRE_MAP[genre] ?? '';
   return apiGenre === '' ? null : apiGenre;
 }
 
-/** ショートランキングの見出し */
 export function shortRankingLabel(genre: GenreName, sort: ShortSortKey): string {
   const sortLabel = SHORT_RANKING_SORTS.find((s) => s.value === sort)?.label ?? sort;
   const genreLabel = RANKING_GENRES.find((g) => g.value === genre)?.label ?? '';
   return `ショート - ${genreLabel} - ${sortLabel}`;
 }
 
-/** 一覧の i 番目 (0 始まり) の順位 */
 export function rankNumber(index: number, page: number, short: boolean): number {
   return index + 1 + (page - 1) * (short ? SHORT_RANKING_PAGE_SIZE : RANKING_PAGE_SIZE);
 }
 
-/** ランキング項目のサムネイル URL (大きいものから順に探す) */
 export function rankingThumbnailUrl(item: RankingItem): string | null | undefined {
   return item.thumbnail?.url ?? item.thumbnail?.listingUrl ?? item.thumbnail?.middleUrl;
 }

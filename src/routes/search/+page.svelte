@@ -180,10 +180,10 @@
       const popularityRerank = rerankByPopularity(options);
       const apiResp = await searchVideosOnline(buildSearchQuery(options), engine);
       if (popularityRerank) {
-        apiResp.data = sortByPopularity(apiResp.data).slice(0, limit);
+        apiResp.data = sortByPopularity(apiResp.data).slice(0, options.limit);
       }
       response = apiResp;
-      lastQuery = query;
+      lastQuery = options.query;
       persist();
     } catch (e) {
       error = String(e);

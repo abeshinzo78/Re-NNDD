@@ -23,29 +23,10 @@ export type UserVideosResponse = {
   ownerName?: string;
 };
 
-export async function fetchSeriesVideos(
-  seriesId: string,
-  page: number,
-  pageSize: number,
-): Promise<UserVideosResponse> {
-  return invoke<UserVideosResponse>('fetch_series_videos', {
-    seriesId,
-    page,
-    pageSize,
-  });
-}
-
-export async function fetchMylistVideos(
-  mylistId: string,
-  page: number,
-  pageSize: number,
-): Promise<UserVideosResponse> {
-  return invoke<UserVideosResponse>('fetch_mylist_videos', {
-    mylistId,
-    page,
-    pageSize,
-  });
-}
+export const fetchSeriesVideos = async (seriesId: string, page: number, pageSize: number) =>
+  invoke<UserVideosResponse>('fetch_series_videos', { seriesId, page, pageSize });
+export const fetchMylistVideos = async (mylistId: string, page: number, pageSize: number) =>
+  invoke<UserVideosResponse>('fetch_mylist_videos', { mylistId, page, pageSize });
 
 export type UserMylistSummary = {
   id: string;
@@ -63,33 +44,24 @@ export type Paged<T> = {
 
 export type UserMylistsResponse = Paged<UserMylistSummary>;
 
-export async function fetchUserMylists(ownerId: string): Promise<UserMylistsResponse> {
-  return invoke<UserMylistsResponse>('fetch_user_mylists', { ownerId });
-}
+export const fetchUserMylists = async (ownerId: string) =>
+  invoke<UserMylistsResponse>('fetch_user_mylists', { ownerId });
 
-export type UserSeriesSummary = {
-  id: string;
-  title: string;
-  description?: string;
-  thumbnailUrl?: string;
-  itemsCount?: number;
-};
+export type UserSeriesSummary = Omit<UserMylistSummary, 'name' | 'isPublic'> & { title: string };
 
 export type UserSeriesListResponse = Paged<UserSeriesSummary>;
 
-export async function fetchUserSeriesList(ownerId: string): Promise<UserSeriesListResponse> {
-  return invoke<UserSeriesListResponse>('fetch_user_series_list', { ownerId });
-}
-
-export async function fetchUserVideos(
+export const fetchUserSeriesList = async (ownerId: string) =>
+  invoke<UserSeriesListResponse>('fetch_user_series_list', { ownerId });
+export const fetchUserVideos = async (
   ownerKind: string,
   ownerId: string,
   page: number,
   pageSize: number,
   sortKey: string,
   sortOrder: string,
-): Promise<UserVideosResponse> {
-  return invoke<UserVideosResponse>('fetch_user_videos', {
+) =>
+  invoke<UserVideosResponse>('fetch_user_videos', {
     ownerKind,
     ownerId,
     page,
@@ -97,4 +69,3 @@ export async function fetchUserVideos(
     sortKey,
     sortOrder,
   });
-}

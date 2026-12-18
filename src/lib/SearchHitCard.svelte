@@ -41,7 +41,7 @@
       await action.handler(hit);
     } catch (e) {
       console.error('[plugin item action] threw:', e);
-      showToast('プラグイン処理でエラー');
+      toast.show('プラグイン処理でエラー');
     }
     menuOpen = false;
   }
@@ -61,16 +61,12 @@
         : null,
   );
 
-  function showToast(msg: string) {
-    toast.show(msg);
-  }
-
   let dlPending = $state(false);
   async function onDownload() {
     if (!hit.contentId) return;
     dlPending = true;
     const r = await quickDownload(hit.contentId);
-    showToast(r.message);
+    toast.show(r.message);
     dlPending = false;
   }
 
@@ -86,7 +82,7 @@
       enabled: true,
       note: `クイック追加: ${label}`,
     });
-    showToast(`NG 追加: ${label}`);
+    toast.show(`NG 追加: ${label}`);
     menuOpen = false;
   }
 

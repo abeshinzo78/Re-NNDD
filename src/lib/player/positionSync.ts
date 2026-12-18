@@ -73,6 +73,7 @@ export class PositionSync {
     if (this.lastSaved === s) return;
     this.lastSaved = s;
     this.saver(videoId, s).catch((e) => {
+      if (this.videoId === videoId && this.lastSaved === s) this.lastSaved = null;
       console.warn('save playback position failed', e);
     });
   }

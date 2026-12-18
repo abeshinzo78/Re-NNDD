@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { alertDialog, confirmDialog } from '$lib/dialogs';
   import { goto } from '$app/navigation';
   import {
     cleanupStorage,
@@ -135,10 +136,6 @@
     }
   }
 
-  /**
-   * 現在の条件で 1 ページ取得して `apply` に渡す。ページ番号が結果件数を超えていたら
-   * 最終ページに詰めて取り直す。`fetchPage` は呼ばれた時点の `filter` を使うこと。
-   */
   async function fetchClampedPage<T>(
     seq: number,
     fetchPage: () => Promise<{ items: T[]; totalCount: number }>,
@@ -291,7 +288,8 @@
   let cleaning = $state(false);
   let cleanupMsg = $state<string | null>(null);
   async function onCleanup() {
-    if (!confirm('既存 DL 物から不要なサイドカー(古い meta.json 等)を削除します。')) return;
+    if (!(await confirmDialog('既存 DL 物から不要なサイドカー(古い meta.json 等)を削除します。')))
+      return;
     cleaning = true;
     cleanupMsg = null;
     try {
@@ -309,9 +307,9 @@
     e.preventDefault();
     e.stopPropagation();
     if (
-      !confirm(
+      !(await confirmDialog(
         `「${item.title}」(${item.id}) を完全に削除しますか？\nファイル + DB 両方削除されます。`,
-      )
+      ))
     )
       return;
     deleting = item.id;
@@ -345,12 +343,12 @@
     if (href) void goto(href);
   }
 
-  function saveAsSmartPlaylist() {
+  async function saveAsSmartPlaylist() {
     const { canSave, dropped, notes } = checkSmartPlaylistSave(filter);
     if (!canSave) {
-      alert(
+      await alertDialog(
         'スマートプレイリストはオンライン検索の条件を保存する機能です。\n' +
-          'キーワードかタグを指定してください (投稿者だけでは検索できません)。',
+          'キーワード・タグ・投稿者のいずれかを指定してください。',
       );
       return;
     }
@@ -358,7 +356,10 @@
       ...(dropped.length > 0 ? [`保存されない条件: ${dropped.join('・')}`] : []),
       ...notes,
     ];
-    if (warnings.length > 0 && !confirm(`${warnings.join('\n')}\n\nこの内容で保存しますか？`))
+    if (
+      warnings.length > 0 &&
+      !(await confirmDialog(`${warnings.join('\n')}\n\nこの内容で保存しますか？`))
+    )
       return;
 
     const summary = summarizeLibraryFilter(filter);

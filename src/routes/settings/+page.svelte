@@ -17,7 +17,7 @@
   import { binarySourceLabel, YTDLP_PHASE_LABELS } from '$lib/settings/labels';
   import type { SettingsNotice } from '$lib/settings/notice';
   import { PluginManager } from '$lib/settings/pluginManager.svelte';
-  import { defsForSection, SETTINGS_SECTIONS } from '$lib/settings/sections';
+  import { defsForSection, selectedOptionValue, SETTINGS_SECTIONS } from '$lib/settings/sections';
   import { YtdlpUpdater } from '$lib/settings/ytdlpUpdater.svelte';
 
   let message = $state<SettingsNotice | null>(null);
@@ -38,7 +38,11 @@
   const ytdlp = new YtdlpUpdater(refreshAppInfo);
 
   onMount(async () => {
-    await loadSettings();
+    try {
+      await loadSettings();
+    } catch (e) {
+      message = { kind: 'error', text: `設定の読み込みに失敗しました: ${e}` };
+    }
     void auth.refresh();
     void refreshAppInfo();
     void plugins.refresh();
@@ -198,7 +202,10 @@
                           }}
                         />
                       {:else if pdef.kind === 'select' && pdef.options}
-                        {@const curStr = hasValue ? raw! : String(pdef.default ?? '')}
+                        {@const curStr = selectedOptionValue(
+                          pdef,
+                          hasValue ? raw! : (pdef.default ?? ''),
+                        )}
                         <select
                           id={`pset-${pdef.key}`}
                           value={curStr}
@@ -284,7 +291,7 @@
                   {:else if def.kind === 'select' && def.options}
                     <select
                       id={`set-${def.key}`}
-                      value={String(cur)}
+                      value={selectedOptionValue(def, cur)}
                       onchange={(e) =>
                         onSettingChange(k, (e.currentTarget as HTMLSelectElement).value)}
                     >

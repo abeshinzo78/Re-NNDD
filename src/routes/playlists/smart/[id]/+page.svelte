@@ -1,9 +1,9 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { searchVideosOnline, type SearchHit, type SearchQuery } from '$lib/api';
+  import type { SearchHit } from '$lib/api';
+  import { fetchSmartPlaylistItems } from '$lib/playlists/smartFetch';
   import {
-    filterToSearchQuery,
     getSmartPlaylist,
     summarizeFilter,
     type SmartPlaylist,
@@ -21,31 +21,6 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
   let refreshingFor: string | null = null;
-
-  async function fetchAllMatching(baseQuery: SearchQuery, userLimit: number | undefined) {
-    const PAGE = 100;
-    const HARD_CAP = 500;
-    const target = userLimit ?? HARD_CAP;
-    const collected: SearchHit[] = [];
-    let offset = 0;
-    let total = 0;
-    while (true) {
-      const remaining = target - collected.length;
-      if (remaining <= 0) break;
-      const pageSize = Math.min(PAGE, remaining);
-      const resp = await searchVideosOnline({
-        ...baseQuery,
-        limit: pageSize,
-        offset,
-      });
-      total = resp.meta.totalCount ?? collected.length + resp.data.length;
-      collected.push(...resp.data);
-      if (resp.data.length < pageSize) break;
-      if (collected.length >= total) break;
-      offset += resp.data.length;
-    }
-    return { items: collected, totalCount: total };
-  }
 
   async function refresh() {
     if (!smartId) return;
@@ -65,17 +40,14 @@
     }
     smart = sp;
     try {
-      const baseQuery = filterToSearchQuery(sp.filter);
-      if (!baseQuery.q) {
-        if (refreshingFor !== captured) return;
+      const result = await fetchSmartPlaylistItems(sp.filter);
+      if (refreshingFor !== captured) return;
+      if (!result) {
         items = [];
         totalCount = 0;
         error = '検索条件が空です。キーワード / タグ / 投稿者 ID のいずれかを指定してください。';
-        loading = false;
         return;
       }
-      const result = await fetchAllMatching(baseQuery, sp.filter.limit);
-      if (refreshingFor !== captured) return;
       items = result.items;
       totalCount = result.totalCount;
     } catch (e) {

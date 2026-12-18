@@ -1,4 +1,5 @@
 import type { SearchEngine, SearchHit, SearchResponse, SearchTarget } from '$lib/api';
+import { readJson, writeJsonSafe } from './localStorageJson';
 
 export type SortKey =
   | 'popularity'
@@ -22,25 +23,8 @@ export type SearchState = {
 
 const KEY = 'nndd:lastSearch';
 
-export function loadSearchState(): SearchState | null {
-  if (typeof sessionStorage === 'undefined') return null;
-  try {
-    const raw = sessionStorage.getItem(KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as SearchState;
-  } catch {
-    return null;
-  }
-}
-
-export function saveSearchState(state: SearchState): void {
-  if (typeof sessionStorage === 'undefined') return;
-  try {
-    sessionStorage.setItem(KEY, JSON.stringify(state));
-  } catch {
-    // quota or serialization error — silently ignore
-  }
-}
+export const loadSearchState = () => readJson<SearchState | null>(KEY, () => null, undefined, true);
+export const saveSearchState = (state: SearchState): void => void writeJsonSafe(KEY, state, true);
 
 export function popularityScore(hit: SearchHit): number {
   const v = hit.viewCounter ?? 0;

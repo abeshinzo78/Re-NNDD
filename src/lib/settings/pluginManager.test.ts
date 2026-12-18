@@ -72,6 +72,15 @@ describe('PluginManager', () => {
     expect(mocks.pluginUninstall).not.toHaveBeenCalled();
   });
 
+  test('uninstall waits for the asynchronous confirm of the Tauri dialog plugin', async () => {
+    vi.stubGlobal('confirm', async () => false);
+    await pm.uninstall(info);
+    expect(mocks.pluginUninstall).not.toHaveBeenCalled();
+    vi.stubGlobal('confirm', async () => true);
+    await pm.uninstall(info);
+    expect(mocks.pluginUninstall).toHaveBeenCalledWith('hello');
+  });
+
   test('uninstall disables an enabled plugin first', async () => {
     vi.stubGlobal('confirm', () => true);
     await pm.uninstall(info);
@@ -113,15 +122,30 @@ describe('PluginManager', () => {
     expect(pm.list).toEqual([info]);
   });
 
-  test('installFromZip offers to replace an installed plugin', async () => {
+  test('installFromZip replaces the plugin with the ZIP that was confirmed', async () => {
     vi.stubGlobal('confirm', () => true);
-    mocks.openDialog.mockResolvedValue('/tmp/hello.zip');
+    mocks.openDialog
+      .mockResolvedValueOnce('/tmp/hello.zip')
+      .mockResolvedValueOnce('/tmp/other.zip');
     mocks.pluginInstallFromZip
       .mockRejectedValueOnce('plugin already installed')
       .mockResolvedValueOnce(info);
     await pm.installFromZip();
-    expect(mocks.pluginInstallFromZip).toHaveBeenLastCalledWith('/tmp/hello.zip', true);
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1);
+    expect(mocks.pluginInstallFromZip.mock.calls).toEqual([
+      ['/tmp/hello.zip', false],
+      ['/tmp/hello.zip', true],
+    ]);
     expect(pm.message).toEqual({ kind: 'ok', text: 'Hello を上書きインストールしました' });
+  });
+
+  test('installFromZip keeps the installed plugin when replacing is declined', async () => {
+    vi.stubGlobal('confirm', async () => false);
+    mocks.openDialog.mockResolvedValue('/tmp/hello.zip');
+    mocks.pluginInstallFromZip.mockRejectedValueOnce('plugin already installed');
+    await pm.installFromZip();
+    expect(mocks.pluginInstallFromZip).toHaveBeenCalledTimes(1);
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1);
   });
 
   test('installFromZip reports other failures', async () => {

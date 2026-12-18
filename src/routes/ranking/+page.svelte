@@ -21,7 +21,7 @@
   import { formatNumber, formatDate, formatDuration, videoUrl } from '$lib/format';
   import { quickDownload } from '$lib/quickDownload';
   import {
-    addNgRule,
+    addRankingNgRule,
     isRankingItemBlocked,
     listNgRules,
     subscribeNgRules,
@@ -32,6 +32,7 @@
   import type { VideoInfo } from '$lib/videoInfo';
   import { thumbFallback } from '$lib/thumbnail';
   import RankingNgPanel from '$lib/RankingNgPanel.svelte';
+  import { showToast } from '$lib/toastStore.svelte';
   import VideoActionMenu from '$lib/VideoActionMenu.svelte';
 
   let genre = $state<GenreName>('all');
@@ -178,14 +179,15 @@
 
   async function onDownload(id: string) {
     dlPending = new Set([...dlPending, id]);
-    await quickDownload(id);
+    const result = await quickDownload(id);
+    showToast(result.message, result.ok ? 'ok' : 'error');
     dlPending = new Set([...dlPending].filter((x) => x !== id));
   }
 
   let ngMenuFor = $state<string | null>(null);
 
   function doNg(targetType: NgTargetType, pattern: string, opts: { tagKind?: NgTagKind } = {}) {
-    addNgRule({
+    addRankingNgRule({
       targetType,
       matchMode: targetType === 'video_title' || targetType === 'tag' ? 'partial' : 'exact',
       pattern,
@@ -295,7 +297,7 @@
     </div>
   {/if}
 
-  {#if displayed.length > 0}
+  {#if items.length > 0}
     <div class="meta">
       <span>{label}</span>
       <span class="dot">&middot;</span>
@@ -309,6 +311,10 @@
         <span class="muted">{formatDate(fetchedAt)} 取得</span>
       {/if}
     </div>
+
+    {#if displayed.length === 0}
+      <p class="muted">このページの動画はすべて NG で除外されています。</p>
+    {/if}
 
     <ol class="ranking">
       {#each displayed as item, i (item.id)}
@@ -446,7 +452,11 @@
         </li>
       {/each}
     </ol>
+  {:else if !pending}
+    <p class="muted">結果なし</p>
+  {/if}
 
+  {#if items.length > 0 || page > 1}
     <div class="pagination">
       {#if page > 1}
         <button type="button" onclick={() => goPage(page - 1)}>&larr; 前へ</button>
@@ -456,11 +466,9 @@
         <button type="button" onclick={() => goPage(page + 1)}>次へ &rarr;</button>
       {/if}
     </div>
-  {:else if !pending}
-    <p class="muted">結果なし</p>
   {/if}
 
-  {#if pending && displayed.length === 0}
+  {#if pending && items.length === 0}
     <p class="muted">読み込み中…</p>
   {/if}
 </section>

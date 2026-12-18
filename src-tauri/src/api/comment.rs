@@ -53,7 +53,6 @@ pub trait CommentApi: Send + Sync {
     async fn fetch_comments(&self, setup: &NvCommentSetup) -> Result<Vec<Comment>, ApiError>;
 }
 
-/// threadKey の誤り・期限切れ (有効期限は発行から約 8 分) を示す threads API のエラーか。
 fn is_thread_key_error(error: &ApiError) -> bool {
     match error {
         ApiError::ServerError { status, message } => {
@@ -85,9 +84,6 @@ impl ThreadsClient {
         self
     }
 
-    /// コメント取得用の threadKey を専用 API から取り直す (niconicomments-convert と同じ)。
-    /// 視聴データに入っている threadKey は約 8 分で期限が切れるため、待ってから再試行する前や
-    /// INVALID_TOKEN / EXPIRED_TOKEN が返った時に使う。取れなければ None。
     async fn refresh_thread_key(&self, setup: &NvCommentSetup) -> Option<String> {
         let video_id = setup.video_id.as_deref().filter(|id| !id.is_empty())?;
         let base = format!(
@@ -154,7 +150,6 @@ impl ThreadsClient {
                         "nvcomment threads failed transiently; retrying"
                     );
                     tokio::time::sleep(wait).await;
-                    // 待っている間に threadKey が切れるので、取れるなら取り直しておく
                     if let Some(fresh) = self.refresh_thread_key(setup).await {
                         thread_key = fresh;
                     }

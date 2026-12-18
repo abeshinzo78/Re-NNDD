@@ -5,6 +5,7 @@
   import Player from '$lib/player/Player.svelte';
   import CommentList from '$lib/player/CommentList.svelte';
   import QueueBanner from '$lib/QueueBanner.svelte';
+  import LockIcon from '$lib/LockIcon.svelte';
   import OwnerCard from '$lib/video/OwnerCard.svelte';
   import SeriesCard from '$lib/video/SeriesCard.svelte';
   import ContentsTreeList from '$lib/video/ContentsTreeList.svelte';
@@ -29,7 +30,7 @@
   import MylistAddButton from '$lib/MylistAddButton.svelte';
   import { thumbFallback } from '$lib/thumbnail';
   import { filterComments, listNgRules, subscribeNgRules, type NgRule } from '$lib/stores/ngRules';
-  import { addHistory } from '$lib/stores/history';
+  import { addOnlineHistory } from '$lib/stores/history';
   import { getBool, getStr, loadSettings } from '$lib/stores/settings.svelte';
   import { sanitizeDescriptionHtml } from '$lib/sanitize';
   import { miniPlayer } from '$lib/player/miniPlayerStore.svelte';
@@ -40,11 +41,13 @@
     isPipBusy,
     isPipPlayingHere,
     isPipPlayingOther,
+    openPipFromPage,
     openPipOnLeave,
     pollWhileHandingOff,
+    resumeAt,
     togglePipFor,
+    trackTime,
   } from '$lib/player/pipHandoff.svelte';
-  import { readResumePosition, writeResumePosition } from '$lib/player/resumePosition';
   import {
     advanceQueueAfter,
     computeDefaultLoop,
@@ -60,6 +63,7 @@
   let currentTime = $state(0);
   let comments = $state<PlayerComment[]>([]);
   let commentsLoading = $state(false);
+  let commentsError = $state<string | null>(null);
 
   let related = $state<SearchHit[]>([]);
   let relatedLoading = $state(false);
@@ -170,6 +174,7 @@
     payload = null;
     comments = [];
     commentsLoading = false;
+    commentsError = null;
     related = [];
     relatedError = null;
     storyboard = null;
@@ -184,14 +189,7 @@
       payload = result;
       pending = false;
 
-      addHistory({
-        videoId: result.video.id,
-        title: result.video.title,
-        thumbnailUrl: result.video.thumbnailUrl,
-        uploaderName: result.owner?.nickname,
-        duration: result.video.duration,
-        viewCount: result.video.viewCount,
-      });
+      addOnlineHistory(result);
 
       if (result.nvComment) {
         commentsLoading = true;
@@ -202,6 +200,7 @@
           })
           .catch((e) => {
             console.warn('comment fetch failed', e);
+            if (loadingFor === id) commentsError = String(e);
           })
           .finally(() => {
             if (loadingFor === id) commentsLoading = false;
@@ -277,42 +276,23 @@
     if (videoId) setQueueIndexByVideoId(videoId);
   });
 
-  function handleSeek(t: number) {
-    playerRef?.seek(t);
-  }
-
   function handleEnded() {
     positionSync.finished();
-    const next = advanceQueueAfter(payload?.videoId ?? videoId);
+    const next = advanceQueueAfter(page.url, payload?.videoId ?? videoId);
     if (next) void goto(next);
   }
 
-  function getResumePosition(id: string, p?: PlaybackPayload): number {
-    const pipPos = miniPlayer.consumeReturnPosition(id);
-    if (pipPos > 0) return pipPos;
-    if (!getBool('playback.resume_enabled')) return 0;
-    const local = readResumePosition(id);
-    if (local > 0) return local;
-    if (p?.initialPlaybackSec && getBool('playback.sync_niconico_position')) {
-      return p.initialPlaybackSec;
-    }
-    return 0;
-  }
+  const getResumePosition = (id: string, p?: PlaybackPayload) =>
+    resumeAt(id, () =>
+      p?.initialPlaybackSec && getBool('playback.sync_niconico_position')
+        ? p.initialPlaybackSec
+        : 0,
+    );
 
   function handleTimeUpdate(time: number) {
     currentTime = time;
     positionSync.timeUpdate(time);
-    if (payload && time > 0) {
-      writeResumePosition(payload.video.id, time);
-    }
-    if (
-      payload &&
-      miniPlayer.active &&
-      !miniPlayer.audioOwned &&
-      miniPlayer.source?.videoId === payload.videoId
-    ) {
-      miniPlayer.setHandoffTime(time);
-    }
+    trackTime(time, payload?.video.id, payload?.videoId);
   }
 
   let dlPending = $state(false);
@@ -324,41 +304,27 @@
     const t = playerRef?.getCurrentTime() ?? currentTime ?? 0;
     const wasPlaying = vid != null && playerRef?.isPaused() === false && !vid.ended;
     const snapVideoId = payload.videoId;
-    const snapHlsUrl = payload.hlsUrl;
-    const snapTitle = payload.video.title;
-    const snapHref = page.url.pathname + (page.url.search ?? '');
-    if (snapVideoId) {
-      writeResumePosition(snapVideoId, t);
-    }
     positionSync.saveAt(t);
     positionSync.handOff();
-    miniPlayer.open({
+    return openPipFromPage({
       source: {
         kind: 'online',
         videoId: snapVideoId,
-        hlsUrl: snapHlsUrl,
+        hlsUrl: payload.hlsUrl,
         refreshHlsUrl: () => issueHlsUrl(snapVideoId),
         niconicoPosition: positionSyncInfoOf(payload),
       },
-      title: snapTitle,
+      title: payload.video.title,
+      t,
+      wasPlaying,
       comments: visibleComments,
       rawComments: comments,
-      resumePosition: t,
-      expandHref: snapHref,
       loop,
-      wasPlaying,
     });
-    return true;
-  }
-
-  function togglePip() {
-    togglePipFor(payload?.videoId ?? '', openPipForCurrentVideo);
   }
 
   let pipActiveForThis = $derived(isPipPlayingHere(payload?.videoId ?? ''));
   let pipActiveForOther = $derived(isPipPlayingOther(payload?.videoId ?? ''));
-  let pipExpandHref = $derived(miniPlayer.expandHref || '/');
-  let pipOtherTitle = $derived(miniPlayer.title || 'ミニプレイヤー');
 
   $effect(() => {
     if (pipActiveForThis && payload) {
@@ -498,7 +464,7 @@
               videoId={p.video.id}
               text="別の動画がミニプレイヤーで再生中"
             >
-              <div class="pip-other-title">{pipOtherTitle}</div>
+              <div class="pip-other-title">{miniPlayer.title || 'ミニプレイヤー'}</div>
               <div class="pip-actions">
                 <button
                   type="button"
@@ -510,7 +476,7 @@
                 </button>
                 <a
                   class="pip-link"
-                  href={pipExpandHref}
+                  href={miniPlayer.expandHref || '/'}
                   title="ミニプレイヤーで再生中の動画ページへ"
                 >
                   PiP の動画を開く
@@ -537,7 +503,7 @@
                 loop = v;
                 loopUserSet = true;
               }}
-              onTogglePip={togglePip}
+              onTogglePip={() => togglePipFor(payload?.videoId ?? '', openPipForCurrentVideo)}
               pipActive={false}
               forceAutoplay={shouldForceAutoplay(page.url, p.video.id)}
             />
@@ -559,7 +525,9 @@
               <span
                 >{commentsLoading
                   ? 'コメント読込中'
-                  : `${formatNumber(visibleComments.length)} 件`}</span
+                  : commentsError
+                    ? 'コメント取得失敗'
+                    : `${formatNumber(visibleComments.length)} 件`}</span
               >
               <label class="side-toggle">
                 <input type="checkbox" checked={loop} onchange={() => (loop = !loop)} />
@@ -569,8 +537,16 @@
           {/if}
           {#if commentsLoading}
             <div class="comment-loading">コメント取得中…</div>
+          {:else if commentsError}
+            <div class="comment-loading comment-error">
+              コメントを取得できませんでした: {commentsError}
+            </div>
           {/if}
-          <CommentList comments={visibleComments} {currentTime} onSeek={handleSeek} />
+          <CommentList
+            comments={visibleComments}
+            {currentTime}
+            onSeek={(t) => playerRef?.seek(t)}
+          />
         </div>
       </div>
     </div>
@@ -589,7 +565,13 @@
             <span class="quality">{payload.pickedQuality.label}</span>
           {/if}
           <span class="dot">·</span>
-          <span>コメ {commentsLoading ? '…' : formatNumber(comments.length)}</span>
+          <span
+            >コメ {commentsLoading
+              ? '…'
+              : commentsError
+                ? '—'
+                : formatNumber(comments.length)}</span
+          >
           <a
             class="external"
             href={videoUrl(payload.video.id)}
@@ -612,7 +594,7 @@
                 href={tagSearchHref(tag.name)}
                 title="このタグで検索"
               >
-                {#if tag.isLocked}<span class="lock" aria-hidden="true">🔒</span>{/if}
+                {#if tag.isLocked}<LockIcon />{/if}
                 {tag.name}
               </a>
             {/each}
@@ -879,6 +861,10 @@
     color: var(--theme-text-muted);
     font-size: 12px;
   }
+  .comment-error {
+    right: 12px;
+    color: var(--theme-danger-text);
+  }
   .below {
     display: grid;
     grid-template-columns: 1fr 360px;
@@ -1023,10 +1009,6 @@
   .tag.locked:hover {
     background: var(--theme-accent-border);
     color: var(--theme-text);
-  }
-  .lock {
-    font-size: 9px;
-    opacity: 0.7;
   }
   .related h3 {
     margin: 0 0 8px;

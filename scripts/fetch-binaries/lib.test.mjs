@@ -13,7 +13,6 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   download,
@@ -27,33 +26,10 @@ import {
   updateManifestHashes,
   validateManifest,
 } from './lib.mjs';
+import { makeZip } from './testZip.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
-
-function storedZip(name, data) {
-  const fileName = Buffer.from(name);
-  const body = deflateRawSync(data);
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(8, 8);
-  local.writeUInt32LE(body.length, 18);
-  local.writeUInt32LE(data.length, 22);
-  local.writeUInt16LE(fileName.length, 26);
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50, 0);
-  central.writeUInt16LE(8, 10);
-  central.writeUInt32LE(body.length, 20);
-  central.writeUInt32LE(data.length, 24);
-  central.writeUInt16LE(fileName.length, 28);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + fileName.length, 12);
-  end.writeUInt32LE(local.length + fileName.length + body.length, 16);
-  return Buffer.concat([local, fileName, body, central, fileName, end]);
-}
 
 function fakeFetch(routes) {
   const calls = [];
@@ -275,7 +251,7 @@ describe('installSidecar', () => {
 
   it('アーカイブから取り出したバイナリも照合する', async () => {
     const ffmpeg = Buffer.from('ffmpeg binary');
-    const archive = storedZip('ffmpeg', ffmpeg);
+    const archive = makeZip([{ name: 'ffmpeg', data: ffmpeg }]);
     const zipUrl = 'https://example.com/ffmpeg.zip';
     const zipEntry = (binarySha) => ({
       url: zipUrl,
@@ -320,7 +296,7 @@ describe('--system', () => {
 
 it('--update-hashes は URL ごとに 1 回だけ取得してハッシュを書き直す', async () => {
   const ffmpeg = Buffer.from('ffmpeg binary');
-  const archive = storedZip('ffmpeg', ffmpeg);
+  const archive = makeZip([{ name: 'ffmpeg', data: ffmpeg }]);
   const mac = Buffer.from('yt-dlp macos');
   const manifest = {
     'yt-dlp': {

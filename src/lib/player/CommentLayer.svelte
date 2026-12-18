@@ -28,7 +28,6 @@
 
   let { video, comments, enabled, opacity, freeze = false }: Props = $props();
 
-  /** 縦長 (ショート) 動画ではステージを縦に合わせるぶん、文字を少し小さくする。 */
   const PORTRAIT_SCALE = 0.85;
 
   type Layer = {
@@ -140,12 +139,10 @@
     const prev = layer;
     layer = { canvas: el, renderer, nc, portrait: st.portrait };
     backing = size;
-    // host はテンプレート上は空の div で、中の canvas はこのコンポーネントだけが出し入れする
     // eslint-disable-next-line svelte/no-dom-manipulating
     host.appendChild(el);
     dirty = true;
     drawn = false;
-    // 古い canvas は新しい方を描いてから外す (差し替えの瞬間に空白を見せない)
     drawFrame(performance.now());
     if (prev) disposeLayer(prev);
   }
@@ -167,8 +164,6 @@
     const size = backingSize(st, window.devicePixelRatio);
     if (size.width === backing.width && size.height === backing.height) return;
     backing = size;
-    // 0.5 は renderer.setSize() を検知してスケールと表示範囲を合わせ直す。
-    // NiconiComments は作り直さない (全コメントの再計測で数百 ms 固まるのを避ける)。
     layer.renderer.setSize(size.width, size.height);
     dirty = true;
     drawFrame(performance.now());
@@ -192,8 +187,6 @@
     }
     let vpos: number;
     if (freeze) {
-      // 画質切り替えの再アタッチ / 復元シーク中は currentTime が 0 へ落ちたり seeking になる。
-      // 最後に描いた時刻を保ち、サイズ変更などで描き直す時もその時刻を使う。
       if (!dirty || !Number.isFinite(lastVpos)) return;
       vpos = lastVpos;
     } else {
@@ -219,11 +212,6 @@
     drawFrame(now);
   }
 
-  /**
-   * スクリーンショット用に、指定サイズのフレームへ重ねるコメントを描く。
-   * 表示中の canvas は解像度が画面依存で WebGL だと読み出せないこともあるため、
-   * 同じ入力・オプションの Canvas 2D インスタンスを一時的に作って描画する。
-   */
   export function renderSnapshot(
     width: number,
     height: number,

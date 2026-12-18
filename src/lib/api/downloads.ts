@@ -14,28 +14,9 @@ export type DownloadQueueItem = {
   retryCount: number;
 };
 
-export async function enqueueDownload(
-  videoId: string,
-  scheduledAt?: number | null,
-): Promise<DownloadQueueItem> {
-  return invoke<DownloadQueueItem>('enqueue_download', {
-    videoId,
-    scheduledAt: scheduledAt ?? null,
-  });
-}
-
-export async function listDownloads(): Promise<DownloadQueueItem[]> {
-  return invoke<DownloadQueueItem[]>('list_downloads');
-}
-
-export async function cancelDownload(id: number): Promise<boolean> {
-  return invoke<boolean>('cancel_download', { id });
-}
-
-export async function clearFinishedDownloads(): Promise<number> {
-  return invoke<number>('clear_finished_downloads');
-}
-
-export async function startDownload(id: number): Promise<void> {
-  await invoke('start_download', { id });
-}
+export const enqueueDownload = async (videoId: string, scheduledAt?: number | null) =>
+  invoke<DownloadQueueItem>('enqueue_download', { videoId, scheduledAt: scheduledAt ?? null });
+export const listDownloads = async () => invoke<DownloadQueueItem[]>('list_downloads');
+export const cancelDownload = async (id: number) => invoke<boolean>('cancel_download', { id });
+export const clearFinishedDownloads = async () => invoke<number>('clear_finished_downloads');
+export const startDownload = async (id: number) => void (await invoke('start_download', { id }));

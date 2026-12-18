@@ -189,7 +189,6 @@ describe('buildConfigOverride', () => {
 });
 
 describe('createCommentRenderer', () => {
-  /** 2D コンテキストだけを返す (WebGL2 は取れない) 最小限の canvas */
   const stubCanvas = () => {
     const requested: string[] = [];
     const ctx = {

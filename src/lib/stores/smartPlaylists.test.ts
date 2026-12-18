@@ -6,6 +6,8 @@ import {
   getSmartPlaylist,
   listSmartPlaylists,
   normalizeFilter,
+  ownerListSort,
+  smartUploaderOf,
   subscribeSmartPlaylists,
   summarizeFilter,
   updateSmartPlaylist,
@@ -158,53 +160,92 @@ describe('filterToSearchQuery (online snapshot search)', () => {
     expect(q.filters).toEqual([]);
   });
 
-  test('AND tags without keyword: first tag is q (tagsExact), rest become filters', () => {
+  test('AND tags without keyword: first tag is q (tagsExact), the rest must all match', () => {
     const q = filterToSearchQuery({ tags: ['ボカロ', '名作'] });
     expect(q.q).toBe('ボカロ');
     expect(q.targets).toEqual(['tagsExact']);
-    expect(q.filters).toEqual([{ field: 'tagsExact', op: 'eq', value: '名作' }]);
+    expect(q.filters).toEqual([]);
+    expect(q.jsonFilter).toEqual({ type: 'equal', field: 'tagsExact', value: '名作' });
+
+    expect(filterToSearchQuery({ tags: ['ボカロ', '名作', '神曲'] }).jsonFilter).toEqual({
+      type: 'and',
+      filters: [
+        { type: 'equal', field: 'tagsExact', value: '名作' },
+        { type: 'equal', field: 'tagsExact', value: '神曲' },
+      ],
+    });
+  });
+
+  test('OR tags with a keyword or AND tags are kept as one OR group', () => {
+    const q = filterToSearchQuery({ q: '猫', tagsAny: ['白', '黒'] });
+    expect(q.q).toBe('猫');
+    expect(q.jsonFilter).toEqual({
+      type: 'or',
+      filters: [
+        { type: 'equal', field: 'tagsExact', value: '白' },
+        { type: 'equal', field: 'tagsExact', value: '黒' },
+      ],
+    });
+    expect(filterToSearchQuery({ tags: ['猫', '子猫'], tagsAny: ['白', '黒'] }).jsonFilter).toEqual(
+      {
+        type: 'and',
+        filters: [
+          { type: 'equal', field: 'tagsExact', value: '子猫' },
+          {
+            type: 'or',
+            filters: [
+              { type: 'equal', field: 'tagsExact', value: '白' },
+              { type: 'equal', field: 'tagsExact', value: '黒' },
+            ],
+          },
+        ],
+      },
+    );
   });
 
   test('OR tags only: joined with OR operator', () => {
     const q = filterToSearchQuery({ tagsAny: ['替え歌', '弾いてみた'] });
     expect(q.q).toBe('替え歌 OR 弾いてみた');
     expect(q.targets).toEqual(['tagsExact']);
+    expect(q.jsonFilter).toBeUndefined();
   });
 
-  test('keyword + AND tags: tags become tagsExact filters', () => {
+  test('keyword + AND tags: tags must all match', () => {
     const q = filterToSearchQuery({ q: 'ライブ', tags: ['ボカロ'] });
     expect(q.q).toBe('ライブ');
     expect(q.targets).toEqual(['title', 'tags']);
-    expect(q.filters).toContainEqual({ field: 'tagsExact', op: 'eq', value: 'ボカロ' });
+    expect(q.jsonFilter).toEqual({ type: 'equal', field: 'tagsExact', value: 'ボカロ' });
   });
 
-  test('uploader / duration become snapshot search filters', () => {
+  test('duration becomes snapshot search filters and the uploader is not sent', () => {
     const q = filterToSearchQuery({
       q: 'a',
       uploaderId: '12345',
       minDuration: 60,
       maxDuration: 600,
     });
-    expect(q.filters).toContainEqual({ field: 'userId', op: 'eq', value: '12345' });
-    expect(q.filters).toContainEqual({ field: 'lengthSeconds', op: 'gte', value: '60' });
-    expect(q.filters).toContainEqual({ field: 'lengthSeconds', op: 'lte', value: '600' });
+    expect(q.filters).toEqual([
+      { field: 'lengthSeconds', op: 'gte', value: '60' },
+      { field: 'lengthSeconds', op: 'lte', value: '600' },
+    ]);
   });
 
-  test('channel uploaders filter on channelId, not userId', () => {
-    const q = filterToSearchQuery({ q: 'a', uploaderId: 'ch2632720', uploaderType: 'channel' });
-    expect(q.filters).toContainEqual({ field: 'channelId', op: 'eq', value: 'ch2632720' });
-    expect(q.filters).not.toContainEqual({ field: 'userId', op: 'eq', value: 'ch2632720' });
-  });
-
-  test('user / unknown uploader kind keeps userId (既存プレイリスト互換)', () => {
-    expect(
-      filterToSearchQuery({ q: 'a', uploaderId: '1', uploaderType: 'user' }).filters,
-    ).toContainEqual({ field: 'userId', op: 'eq', value: '1' });
-    expect(filterToSearchQuery({ q: 'a', uploaderId: '1' }).filters).toContainEqual({
-      field: 'userId',
-      op: 'eq',
-      value: '1',
+  test('uploader conditions name a user or a channel', () => {
+    expect(smartUploaderOf({ uploaderId: 'ch2632720', uploaderType: 'channel' })).toEqual({
+      kind: 'channel',
+      id: '2632720',
     });
+    expect(smartUploaderOf({ uploaderId: ' 1 ' })).toEqual({ kind: 'user', id: '1' });
+    expect(smartUploaderOf({ uploaderId: ' ' })).toBeNull();
+  });
+
+  test('uploader lists are sorted with the matching owner list key', () => {
+    expect(ownerListSort({})).toEqual({ key: 'viewCount', order: 'desc' });
+    expect(ownerListSort({ sortBy: 'posted_at', sortOrder: 'asc' })).toEqual({
+      key: 'registeredAt',
+      order: 'asc',
+    });
+    expect(ownerListSort({ sortBy: 'duration_sec' }).key).toBe('duration');
   });
 
   test('sort maps to snapshot search field names', () => {

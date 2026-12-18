@@ -1,11 +1,11 @@
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { confirmDialog } from '$lib/dialogs';
 import { pluginInstallFromZip, pluginListInstalled, pluginUninstall } from '$lib/plugins/api';
 import { disablePlugin, enablePlugin } from '$lib/plugins/host';
 import type { PluginInfo } from '$lib/plugins/types';
 import { resetRawSetting, setRawSetting } from '$lib/stores/settings.svelte';
 import type { SettingsNotice } from './notice';
 
-/** プラグインの ZIP を選ばせる。キャンセルされたら null */
 async function pickPluginZip(): Promise<string | null> {
   const selected = await openDialog({
     multiple: false,
@@ -16,31 +16,37 @@ async function pickPluginZip(): Promise<string | null> {
   return selected;
 }
 
-/** 設定ページの「プラグイン」セクションの状態と操作 */
 export class PluginManager {
   list = $state<PluginInfo[]>([]);
   loaded = $state(false);
   busyId = $state<string | null>(null);
   message = $state<SettingsNotice | null>(null);
 
-  async refresh() {
+  async #try(failure: string, fn: () => Promise<unknown>) {
     try {
-      this.list = await pluginListInstalled();
-      this.loaded = true;
+      await fn();
     } catch (e) {
-      this.message = { kind: 'error', text: `プラグイン一覧の取得失敗: ${e}` };
+      this.message = { kind: 'error', text: `${failure}: ${e}` };
     }
   }
 
-  async toggle(info: PluginInfo, next: boolean) {
+  async #busy(info: PluginInfo, failure: string, fn: () => Promise<void>) {
     this.busyId = info.pluginId;
     this.message = null;
-    try {
-      if (next) {
-        await enablePlugin(info);
-      } else {
-        await disablePlugin(info.pluginId);
-      }
+    await this.#try(failure, fn);
+    this.busyId = null;
+  }
+
+  refresh() {
+    return this.#try('プラグイン一覧の取得失敗', async () => {
+      this.list = await pluginListInstalled();
+      this.loaded = true;
+    });
+  }
+
+  toggle(info: PluginInfo, next: boolean) {
+    return this.#busy(info, '操作失敗', async () => {
+      await (next ? enablePlugin(info) : disablePlugin(info.pluginId));
       await this.refresh();
       this.message = {
         kind: 'ok',
@@ -48,18 +54,15 @@ export class PluginManager {
           ? `${info.name} を有効化しました (リロードで反映されることがあります)`
           : `${info.name} を無効化しました`,
       };
-    } catch (e) {
-      this.message = { kind: 'error', text: `操作失敗: ${e}` };
-    } finally {
-      this.busyId = null;
-    }
+    });
   }
 
   async uninstall(info: PluginInfo) {
-    if (!confirm(`プラグイン「${info.name}」をアンインストールします。よろしいですか?`)) return;
-    this.busyId = info.pluginId;
-    this.message = null;
-    try {
+    if (
+      !(await confirmDialog(`プラグイン「${info.name}」をアンインストールします。よろしいですか?`))
+    )
+      return;
+    await this.#busy(info, 'アンインストール失敗', async () => {
       if (info.enabled) {
         try {
           await disablePlugin(info.pluginId);
@@ -74,60 +77,46 @@ export class PluginManager {
       await pluginUninstall(info.pluginId);
       await this.refresh();
       this.message = { kind: 'ok', text: `${info.name} をアンインストールしました` };
-    } catch (e) {
-      this.message = { kind: 'error', text: `アンインストール失敗: ${e}` };
-    } finally {
-      this.busyId = null;
-    }
+    });
+  }
+
+  async #install(zip: string, overwrite: boolean, ok: (installed: PluginInfo) => string) {
+    const installed = await pluginInstallFromZip(zip, overwrite);
+    this.message = { kind: 'ok', text: ok(installed) };
+    await this.refresh();
   }
 
   async installFromZip() {
     this.message = null;
+    let zip: string | null = null;
     try {
-      const selected = await pickPluginZip();
-      if (selected === null) return;
-      const installed = await pluginInstallFromZip(selected, false);
-      this.message = {
-        kind: 'ok',
-        text: `${installed.name} (${installed.version}) をインストールしました。設定の「有効化」をオンにすると次回ロードされます。`,
-      };
-      await this.refresh();
+      zip = await pickPluginZip();
+      if (zip === null) return;
+      await this.#install(
+        zip,
+        false,
+        (p) =>
+          `${p.name} (${p.version}) をインストールしました。設定の「有効化」をオンにすると次回ロードされます。`,
+      );
     } catch (e) {
-      const msg = String(e);
-      if (msg.includes('already installed')) {
-        if (confirm('同じ ID のプラグインが既にインストールされています。上書きしますか?')) {
-          try {
-            const selected = await pickPluginZip();
-            if (selected === null) return;
-            const installed = await pluginInstallFromZip(selected, true);
-            this.message = {
-              kind: 'ok',
-              text: `${installed.name} を上書きインストールしました`,
-            };
-            await this.refresh();
-          } catch (e2) {
-            this.message = { kind: 'error', text: `上書き失敗: ${e2}` };
-          }
-        }
-      } else {
+      if (zip === null || !String(e).includes('already installed')) {
         this.message = { kind: 'error', text: `インストール失敗: ${e}` };
+      } else if (
+        await confirmDialog('同じ ID のプラグインが既にインストールされています。上書きしますか?')
+      ) {
+        const chosen = zip;
+        await this.#try('上書き失敗', () =>
+          this.#install(chosen, true, (p) => `${p.name} を上書きインストールしました`),
+        );
       }
     }
   }
 
-  async changeSetting(key: string, value: string) {
-    try {
-      await setRawSetting(key, value);
-    } catch (e) {
-      this.message = { kind: 'error', text: `プラグイン設定の保存失敗: ${e}` };
-    }
+  changeSetting(key: string, value: string) {
+    return this.#try('プラグイン設定の保存失敗', () => setRawSetting(key, value));
   }
 
-  async resetSetting(key: string) {
-    try {
-      await resetRawSetting(key);
-    } catch (e) {
-      this.message = { kind: 'error', text: `プラグイン設定のリセット失敗: ${e}` };
-    }
+  resetSetting(key: string) {
+    return this.#try('プラグイン設定のリセット失敗', () => resetRawSetting(key));
   }
 }

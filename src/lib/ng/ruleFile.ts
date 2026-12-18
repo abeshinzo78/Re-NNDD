@@ -1,19 +1,13 @@
 import type { NgMatchMode, NgRule, NgTargetType } from '$lib/stores/ngRules';
 
-// NG ルールのインポート / エクスポート用ファイル形式。
-
-/**
- * ヘッダー行付きの CSV を読む。列は target_type, match_mode, pattern, scope_ranking,
- * scope_search, scope_comment, note (順不同)。真偽値は "true" か "1"。
- */
 export function parseNgRulesCsv(text: string): Partial<NgRule>[] {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length === 0) return [];
-  const header = lines[0].split(',').map((h) => h.trim());
+  const records = parseCsvRecords(text).filter((r) => r.length > 1 || r[0].trim() !== '');
+  if (records.length === 0) return [];
+  const header = records[0].map((h) => h.trim());
   const idx = (k: string) => header.indexOf(k);
   const out: Partial<NgRule>[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = splitCsvRow(lines[i]);
+  for (let i = 1; i < records.length; i++) {
+    const cols = records[i];
     const rule: Partial<NgRule> = {
       targetType: cols[idx('target_type')] as NgTargetType,
       matchMode: cols[idx('match_mode')] as NgMatchMode,
@@ -28,15 +22,19 @@ export function parseNgRulesCsv(text: string): Partial<NgRule>[] {
   return out;
 }
 
-/** CSV の 1 行を列に分ける。"..." の中のカンマと "" (二重引用符) を扱う */
 export function splitCsvRow(row: string): string[] {
-  const out: string[] = [];
+  return parseCsvRecords(row)[0] ?? [''];
+}
+
+function parseCsvRecords(text: string): string[][] {
+  const records: string[][] = [];
+  let record: string[] = [];
   let cur = '';
   let inQ = false;
-  for (let i = 0; i < row.length; i++) {
-    const ch = row[i];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
     if (inQ) {
-      if (ch === '"' && row[i + 1] === '"') {
+      if (ch === '"' && text[i + 1] === '"') {
         cur += '"';
         i++;
       } else if (ch === '"') {
@@ -47,29 +45,35 @@ export function splitCsvRow(row: string): string[] {
     } else if (ch === '"') {
       inQ = true;
     } else if (ch === ',') {
-      out.push(cur);
+      record.push(cur);
+      cur = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      record.push(cur);
+      records.push(record);
+      record = [];
       cur = '';
     } else {
       cur += ch;
     }
   }
-  out.push(cur);
-  return out;
+  if (cur !== '' || record.length > 0) {
+    record.push(cur);
+    records.push(record);
+  }
+  return records;
 }
 
-/** インポートするファイルを読む。拡張子が .csv なら CSV、それ以外は JSON 配列として扱う */
 export function parseNgRulesFile(fileName: string, text: string): Partial<NgRule>[] {
   return fileName.toLowerCase().endsWith('.csv')
     ? parseNgRulesCsv(text)
     : (JSON.parse(text) as Partial<NgRule>[]);
 }
 
-/** エクスポートする JSON */
 export function ngRulesExportJson(rules: NgRule[]): string {
   return JSON.stringify(rules, null, 2);
 }
 
-/** エクスポートファイル名 */
 export function ngRulesExportFileName(nowMs: number): string {
   return `nndd-ng-rules-${nowMs}.json`;
 }

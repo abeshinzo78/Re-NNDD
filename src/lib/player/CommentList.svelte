@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, onMount, onDestroy } from 'svelte';
   import { formatDuration } from '$lib/format';
-  import { addNgRule } from '$lib/stores/ngRules';
+  import { addNgRule, type NgMatchMode } from '$lib/stores/ngRules';
   import { createFlash } from '$lib/flash.svelte';
   import type { PlayerComment } from './types';
 
@@ -56,10 +56,6 @@
     });
   });
 
-  function showToast(msg: string) {
-    toast.show(msg);
-  }
-
   function openMenu(c: PlayerComment, e: MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -71,51 +67,38 @@
     menuFor = null;
   }
 
-  function ngBody(c: PlayerComment) {
+  function ngComment(
+    targetType: 'comment_body' | 'comment_user',
+    matchMode: NgMatchMode,
+    pattern: string,
+    note: string,
+    msg: string,
+  ) {
     addNgRule({
-      targetType: 'comment_body',
-      matchMode: 'partial',
-      pattern: c.content,
+      targetType,
+      matchMode,
+      pattern,
       scopeRanking: false,
       scopeSearch: false,
       scopeComment: true,
       enabled: true,
-      note: `クイック追加: 「${c.content.slice(0, 24)}」`,
+      note: `クイック追加: ${note}`,
     });
-    showToast('NG: コメ本文');
+    toast.show(msg);
     closeMenu();
   }
 
-  function ngBodyExact(c: PlayerComment) {
-    addNgRule({
-      targetType: 'comment_body',
-      matchMode: 'exact',
-      pattern: c.content,
-      scopeRanking: false,
-      scopeSearch: false,
-      scopeComment: true,
-      enabled: true,
-      note: `クイック追加: 「${c.content.slice(0, 24)}」`,
-    });
-    showToast('NG: コメ本文（完全一致）');
-    closeMenu();
-  }
+  const ngBody = (c: PlayerComment, exact = false) =>
+    ngComment(
+      'comment_body',
+      exact ? 'exact' : 'partial',
+      c.content,
+      `「${c.content.slice(0, 24)}」`,
+      exact ? 'NG: コメ本文（完全一致）' : 'NG: コメ本文',
+    );
 
-  function ngUser(c: PlayerComment) {
-    if (!c.userId) return;
-    addNgRule({
-      targetType: 'comment_user',
-      matchMode: 'exact',
-      pattern: c.userId,
-      scopeRanking: false,
-      scopeSearch: false,
-      scopeComment: true,
-      enabled: true,
-      note: `クイック追加: ユーザ ${c.userId}`,
-    });
-    showToast('NG: ユーザ');
-    closeMenu();
-  }
+  const ngUser = (c: PlayerComment) =>
+    c.userId && ngComment('comment_user', 'exact', c.userId, `ユーザ ${c.userId}`, 'NG: ユーザ');
 
   function onDocClick(e: MouseEvent) {
     if (menuFor == null) return;
@@ -180,7 +163,7 @@
     <button type="button" onclick={() => ngBody(activeComment!)}
       >このコメ本文を NG（部分一致）</button
     >
-    <button type="button" onclick={() => ngBodyExact(activeComment!)}
+    <button type="button" onclick={() => ngBody(activeComment!, true)}
       >このコメ本文を NG（完全一致）</button
     >
     <button

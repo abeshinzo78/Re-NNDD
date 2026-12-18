@@ -128,6 +128,25 @@ describe('AccountController', () => {
     expect(notices).toEqual([{ kind: 'ok', text: 'ログアウトしました。' }]);
   });
 
+  test('a failed logout reports the error and shows the current login state', async () => {
+    api.clearSessionCookie.mockRejectedValue('sqlite error: disk I/O error');
+    api.sessionCookieStatus.mockResolvedValue(false);
+    auth.loggedIn = true;
+    await auth.logout();
+    expect(auth.loggedIn).toBe(false);
+    expect(auth.pending).toBe(false);
+    expect(notices.at(-1)).toEqual({ kind: 'error', text: 'sqlite error: disk I/O error' });
+  });
+
+  test('an unreadable cookie paste keeps the input and shows the reason', async () => {
+    api.saveSessionCookie.mockRejectedValue('user_session を読み取れませんでした');
+    auth.cookie = 'nicosid=1';
+    await auth.submitCookie(submitEvent());
+    expect(auth.cookie).toBe('nicosid=1');
+    expect(notices).toEqual([null, { kind: 'error', text: 'user_session を読み取れませんでした' }]);
+    expect(api.sessionCookieStatus).not.toHaveBeenCalled();
+  });
+
   test('browser login reports a cancelled window', async () => {
     api.openLoginWindow.mockResolvedValue({ kind: 'canceled' });
     api.sessionCookieStatus.mockResolvedValue(false);

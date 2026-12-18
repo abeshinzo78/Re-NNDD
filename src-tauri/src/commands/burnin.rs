@@ -219,7 +219,10 @@ pub async fn burnin_finish(
                 s.width,
                 s.height,
             )),
-            Err(e) => Err(e),
+            Err(e) => {
+                s.discard_if_incomplete().await;
+                Err(e)
+            }
         }
     };
     sessions.remove(&session_id);

@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { PlayerComment } from '../player/types';
+import type { Paged } from './owner';
+import type { VideoTagInfo } from './watch';
 
 export type LocalPlayerCommentDto = {
   id: string;
@@ -16,27 +18,15 @@ export type LocalPlayerCommentDto = {
   score: number | null;
 };
 
-export function dtoToPlayerComment(c: LocalPlayerCommentDto): PlayerComment {
-  return {
-    id: c.id,
-    no: c.no,
-    vposMs: c.vposMs,
-    content: c.content,
-    mail: c.mail,
-    commands: c.commands,
-    userId: c.userId ?? undefined,
-    postedAt: c.postedAt ?? undefined,
-    fork: c.fork,
-    isOwner: c.isOwner,
-    nicoruCount: c.nicoruCount ?? undefined,
-    score: c.score ?? undefined,
-  };
-}
+export const dtoToPlayerComment = (c: LocalPlayerCommentDto): PlayerComment => ({
+  ...c,
+  userId: c.userId ?? undefined,
+  postedAt: c.postedAt ?? undefined,
+  nicoruCount: c.nicoruCount ?? undefined,
+  score: c.score ?? undefined,
+});
 
-export type LibraryTagDto = {
-  name: string;
-  isLocked: boolean;
-};
+export type LibraryTagDto = VideoTagInfo;
 
 export type LocalPlaybackPayload = {
   videoId: string;
@@ -100,12 +90,9 @@ export type LibraryVideoRow = {
   isShort: boolean;
 };
 
-export type QueryResult = {
-  items: LibraryVideoRow[];
-  totalCount: number;
-  offset: number;
-  limit: number;
-};
+type OffsetPage<T> = Paged<T> & { offset: number; limit: number };
+
+export type QueryResult = OffsetPage<LibraryVideoRow>;
 
 export type TagCount = {
   name: string;
@@ -127,21 +114,11 @@ export type LibraryStats = {
   resolutionDistribution: ResolutionCount[];
 };
 
-export async function queryLibraryVideos(q: LibraryQueryParams): Promise<QueryResult> {
-  return invoke<QueryResult>('query_library_videos', { q });
-}
-
-export async function getLibraryStats(): Promise<LibraryStats> {
-  return invoke<LibraryStats>('get_library_stats');
-}
-
-export async function listLibraryTags(): Promise<string[]> {
-  return invoke<string[]>('list_library_tags');
-}
-
-export async function listLibraryResolutions(): Promise<string[]> {
-  return invoke<string[]>('list_library_resolutions');
-}
+export const queryLibraryVideos = async (q: LibraryQueryParams) =>
+  invoke<QueryResult>('query_library_videos', { q });
+export const getLibraryStats = async () => invoke<LibraryStats>('get_library_stats');
+export const listLibraryTags = async () => invoke<string[]>('list_library_tags');
+export const listLibraryResolutions = async () => invoke<string[]>('list_library_resolutions');
 
 export type CommentSearchHit = {
   videoId: string;
@@ -153,24 +130,14 @@ export type CommentSearchHit = {
   postedAt: number | null;
 };
 
-export type CommentSearchResult = {
-  items: CommentSearchHit[];
-  totalCount: number;
-  offset: number;
-  limit: number;
-};
+export type CommentSearchResult = OffsetPage<CommentSearchHit>;
 
-export async function searchLibraryComments(
-  query: string,
-  offset?: number,
-  limit?: number,
-): Promise<CommentSearchResult> {
-  return invoke<CommentSearchResult>('search_library_comments', {
+export const searchLibraryComments = async (query: string, offset?: number, limit?: number) =>
+  invoke<CommentSearchResult>('search_library_comments', {
     query,
     offset: offset ?? 0,
     limit: limit ?? 50,
   });
-}
 
 export type UploaderInfo = {
   uploaderId: string;
@@ -180,19 +147,13 @@ export type UploaderInfo = {
   uploaderType: string | null;
 };
 
-export async function listLibraryUploaders(limit?: number): Promise<UploaderInfo[]> {
-  return invoke<UploaderInfo[]>('list_library_uploaders', { limit: limit ?? 50 });
-}
-
-export async function prepareLocalPlayback(
-  videoId: string,
-  snapshotId?: number | null,
-): Promise<LocalPlaybackPayload | null> {
-  return invoke<LocalPlaybackPayload | null>('prepare_local_playback', {
+export const listLibraryUploaders = async (limit?: number) =>
+  invoke<UploaderInfo[]>('list_library_uploaders', { limit: limit ?? 50 });
+export const prepareLocalPlayback = async (videoId: string, snapshotId?: number | null) =>
+  invoke<LocalPlaybackPayload | null>('prepare_local_playback', {
     videoId,
     snapshotId: snapshotId ?? null,
   });
-}
 
 export type CommentSnapshotRow = {
   id: number;
@@ -203,48 +164,24 @@ export type CommentSnapshotRow = {
   note: string | null;
 };
 
-export async function listCommentSnapshots(videoId: string): Promise<CommentSnapshotRow[]> {
-  return invoke<CommentSnapshotRow[]>('list_comment_snapshots', { videoId });
-}
-
-export async function loadSnapshotComments(snapshotId: number): Promise<LocalPlayerCommentDto[]> {
-  return invoke<LocalPlayerCommentDto[]>('load_snapshot_comments', { snapshotId });
-}
-
-export async function deleteCommentSnapshot(snapshotId: number): Promise<boolean> {
-  return invoke<boolean>('delete_comment_snapshot', { snapshotId });
-}
-
-export async function updateSnapshotNote(
-  snapshotId: number,
-  note: string | null,
-): Promise<boolean> {
-  return invoke<boolean>('update_snapshot_note', { snapshotId, note });
-}
-
-export async function refetchVideoComments(videoId: string): Promise<number> {
-  return invoke<number>('refetch_video_comments', { videoId });
-}
-
-export async function remuxLocalVideo(videoId: string): Promise<string> {
-  return invoke<string>('remux_local_video', { videoId });
-}
-
-export async function localVideoUrl(videoId: string): Promise<string> {
-  return invoke<string>('local_video_url', { videoId });
-}
-export async function localAudioUrl(videoId: string): Promise<string> {
-  return invoke<string>('local_audio_url', { videoId });
-}
-
-export async function deleteLibraryVideo(videoId: string): Promise<void> {
-  await invoke('delete_library_video', { videoId });
-}
-
-export async function cleanupStorage(): Promise<number> {
-  return invoke<number>('cleanup_storage');
-}
-
-export async function extractVideoFrame(videoId: string, seekSec: number): Promise<string | null> {
-  return invoke<string | null>('extract_video_frame', { videoId, seekSec });
-}
+export const listCommentSnapshots = async (videoId: string) =>
+  invoke<CommentSnapshotRow[]>('list_comment_snapshots', { videoId });
+export const loadSnapshotComments = async (snapshotId: number) =>
+  invoke<LocalPlayerCommentDto[]>('load_snapshot_comments', { snapshotId });
+export const deleteCommentSnapshot = async (snapshotId: number) =>
+  invoke<boolean>('delete_comment_snapshot', { snapshotId });
+export const updateSnapshotNote = async (snapshotId: number, note: string | null) =>
+  invoke<boolean>('update_snapshot_note', { snapshotId, note });
+export const refetchVideoComments = async (videoId: string) =>
+  invoke<number>('refetch_video_comments', { videoId });
+export const remuxLocalVideo = async (videoId: string) =>
+  invoke<string>('remux_local_video', { videoId });
+export const localVideoUrl = async (videoId: string) =>
+  invoke<string>('local_video_url', { videoId });
+export const localAudioUrl = async (videoId: string) =>
+  invoke<string>('local_audio_url', { videoId });
+export const deleteLibraryVideo = async (videoId: string) =>
+  void (await invoke('delete_library_video', { videoId }));
+export const cleanupStorage = async () => invoke<number>('cleanup_storage');
+export const extractVideoFrame = async (videoId: string, seekSec: number) =>
+  invoke<string | null>('extract_video_frame', { videoId, seekSec });

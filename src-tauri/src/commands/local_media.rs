@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -11,11 +12,14 @@ use crate::local_server::LocalServer;
 
 use super::{app_data_dir, validate_video_id, video_dir};
 
-const KEPT_VIDEO_FILES: [&str; 4] = [
+const KEPT_VIDEO_FILES: [&str; 7] = [
     "video.mp4",
+    "audio.mp4",
     "thumbnail.jpg",
     "description.txt",
     ".cookies.txt",
+    ".src-video.mp4",
+    ".src-audio.mp4",
 ];
 
 #[tauri::command]
@@ -24,9 +28,12 @@ pub async fn cleanup_storage(app: tauri::AppHandle) -> Result<u64> {
     if !videos_root.exists() {
         return Ok(0);
     }
+    remove_unneeded_files(&videos_root).await
+}
 
+async fn remove_unneeded_files(videos_root: &Path) -> Result<u64> {
     let mut total_bytes: u64 = 0;
-    let mut entries = tokio::fs::read_dir(&videos_root)
+    let mut entries = tokio::fs::read_dir(videos_root)
         .await
         .map_err(|e| AppError::Other(format!("read videos dir: {e}")))?;
     while let Ok(Some(dir)) = entries.next_entry().await {
@@ -103,6 +110,14 @@ pub fn local_audio_url(video_id: String, server: State<'_, LocalServer>) -> Resu
 pub async fn remux_local_video(video_id: String, app: tauri::AppHandle) -> Result<String> {
     validate_video_id(&video_id)?;
     let dir = video_dir(&app_data_dir(&app)?, &video_id);
+    remux_in_dir(Some(&app), &video_id, &dir).await
+}
+
+async fn remux_in_dir(
+    app: Option<&tauri::AppHandle>,
+    video_id: &str,
+    dir: &Path,
+) -> Result<String> {
     let video_path = dir.join("video.mp4");
     let audio_path = dir.join("audio.mp4");
     if !video_path.exists() {
@@ -118,9 +133,10 @@ pub async fn remux_local_video(video_id: String, app: tauri::AppHandle) -> Resul
         .await
         .map_err(|e| AppError::Other(format!("rename video.mp4: {e}")))?;
     let audio_arg = if audio_path.exists() {
-        tokio::fs::rename(&audio_path, &src_audio)
-            .await
-            .map_err(|e| AppError::Other(format!("rename audio.mp4: {e}")))?;
+        if let Err(e) = tokio::fs::rename(&audio_path, &src_audio).await {
+            let _ = tokio::fs::rename(&src_video, &video_path).await;
+            return Err(AppError::Other(format!("rename audio.mp4: {e}")));
+        }
         Some(src_audio.as_path())
     } else {
         None
@@ -133,7 +149,14 @@ pub async fn remux_local_video(video_id: String, app: tauri::AppHandle) -> Resul
         }
     };
 
-    match ffmpeg::remux(Some(&app), &src_video, audio_arg, &video_path).await? {
+    let outcome = match ffmpeg::remux(app, &src_video, audio_arg, &video_path).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            restore_sources().await;
+            return Err(AppError::from(e));
+        }
+    };
+    match outcome {
         MuxOutcome::Success => {
             let _ = tokio::fs::remove_file(&src_video).await;
             let _ = tokio::fs::remove_file(&src_audio).await;
@@ -183,4 +206,57 @@ pub async fn extract_online_frame(
 
 fn encode_png(png: Option<Vec<u8>>) -> Option<String> {
     png.map(|b| BASE64.encode(b))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cleanup_keeps_the_media_that_playback_and_recovery_use() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sm9");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        for name in KEPT_VIDEO_FILES {
+            tokio::fs::write(dir.join(name), b"keep").await.unwrap();
+        }
+        for name in ["meta.json", "video.info.json"] {
+            tokio::fs::write(dir.join(name), b"0123456789")
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(remove_unneeded_files(root.path()).await.unwrap(), 20);
+        for name in KEPT_VIDEO_FILES {
+            assert!(dir.join(name).exists(), "{name} を消してはいけない");
+        }
+        assert!(!dir.join("meta.json").exists());
+        assert!(!dir.join("video.info.json").exists());
+    }
+
+    #[tokio::test]
+    async fn remux_puts_the_video_back_when_the_audio_cannot_be_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(dir.path().join("video.mp4"), b"video")
+            .await
+            .unwrap();
+        tokio::fs::write(dir.path().join("audio.mp4"), b"audio")
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(dir.path().join(".src-audio.mp4").join("busy"))
+            .await
+            .unwrap();
+
+        assert!(remux_in_dir(None, "sm9", dir.path()).await.is_err());
+        assert_eq!(
+            tokio::fs::read(dir.path().join("video.mp4")).await.unwrap(),
+            b"video"
+        );
+        assert_eq!(
+            tokio::fs::read(dir.path().join("audio.mp4")).await.unwrap(),
+            b"audio"
+        );
+        assert!(!dir.path().join(".src-video.mp4").exists());
+    }
 }

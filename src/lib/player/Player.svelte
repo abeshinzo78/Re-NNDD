@@ -10,6 +10,7 @@
   import { TauriHlsLoader } from './tauriHlsLoader';
   import { isWebKitEngine } from './niconiComments';
   import { pickBestLevelIndex } from './levels';
+  import { hasAbRange, withAbPoint } from './abLoop';
   import { canvasHasRenderedVideoPixels, containSize, screenshotFileName } from './screenshot';
   import type { PlayerComment } from './types';
   import { extractOnlineFrame, extractVideoFrame, type Storyboard } from '$lib/api';
@@ -74,15 +75,7 @@
   let stage = $state<HTMLDivElement | null>(null);
   let video = $state<HTMLVideoElement | null>(null);
   let commentLayer = $state<CommentLayer | undefined>();
-  // WebKit (GStreamer) ではシーク中にデコード途中のフレームが見えるので映像を隠す。
-  // Chromium (WebView2) は直前のフレームを保ったままシークするため、隠すとシークや
-  // シークバーのドラッグのたびに黒く点滅するだけなので隠さない。
   const maskWhileSeeking = isWebKitEngine();
-  // hls.js の ESM 版は workerPath を渡さないと Worker を使わず、セグメントの復号と
-  // トランスマックスをメインスレッドで行う (取得のたびに数十 ms 固まり、映像やコメントが
-  // カクつく)。Chromium (WebView2) では同梱の Worker と WebCrypto に任せる。
-  // WebKitGTK は SubtleCrypto の AES-CBC が壊れているため、従来どおり crypto.subtle を
-  // 隠してメインスレッドの JS AES を使う (Worker の中の crypto.subtle は隠せない)。
   const hlsWorkerPath = isWebKitEngine() ? null : hlsWorkerUrl;
   let audioEl = $state<HTMLAudioElement | null>(null);
   let hls: Hls | null = null;
@@ -236,8 +229,6 @@
       }
     }
 
-    // 縦横比の違う映像の余白は、プレイヤーの見た目どおり黒にする。映像が描けたかの判定
-    // (透明かどうか) の後で、描いた映像の背面に敷く。
     ctx.save();
     ctx.globalCompositeOperation = 'destination-over';
     ctx.fillStyle = '#000';
@@ -481,9 +472,11 @@
               networkRecoveryAttempts += 1;
               loadingMessage = `通信エラー — 再試行中 (${networkRecoveryAttempts}/${MAX_RECOVERY_ATTEMPTS})…`;
               const delay = 500 * Math.pow(2, networkRecoveryAttempts - 1);
+              const instance = hls;
               setTimeout(() => {
+                if (hls !== instance) return;
                 try {
-                  hls?.startLoad();
+                  instance.startLoad();
                 } catch {
                   /* */
                 }
@@ -564,16 +557,8 @@
     restoreAfterReattach = null;
     suppressPlayEventOnce = false;
     pendingSeek = null;
-    restoreSeeking = false;
-    if (restoreSeekTimer) {
-      clearTimeout(restoreSeekTimer);
-      restoreSeekTimer = null;
-    }
-    isSeeking = false;
-    if (seekUnhideTimer) {
-      clearTimeout(seekUnhideTimer);
-      seekUnhideTimer = null;
-    }
+    stopRestoreSeek();
+    stopSeekMask();
     activeHlsUrl = '';
     reattaching = false;
     playbackStarted = false;
@@ -597,6 +582,17 @@
     clearPendingVideoError();
   });
 
+  function stopRestoreSeek() {
+    restoreSeeking = false;
+    if (restoreSeekTimer) clearTimeout(restoreSeekTimer);
+    restoreSeekTimer = null;
+  }
+  function stopSeekMask() {
+    isSeeking = false;
+    if (seekUnhideTimer) clearTimeout(seekUnhideTimer);
+    seekUnhideTimer = null;
+  }
+
   function cancelReattach() {
     const emitPause = restoreAfterReattach?.silentPlay === true;
     const pausePos = currentLogicalTime();
@@ -604,16 +600,8 @@
     restoreAfterReattach = null;
     suppressPlayEventOnce = false;
     reattachFailed = true;
-    restoreSeeking = false;
-    if (restoreSeekTimer) {
-      clearTimeout(restoreSeekTimer);
-      restoreSeekTimer = null;
-    }
-    isSeeking = false;
-    if (seekUnhideTimer) {
-      clearTimeout(seekUnhideTimer);
-      seekUnhideTimer = null;
-    }
+    stopRestoreSeek();
+    stopSeekMask();
     if (video) paused = video.paused;
     if (emitPause) pluginBus.emit('player:pause', { videoId, currentTime: pausePos });
   }
@@ -669,13 +657,7 @@
   }
   function onReattachSeek(pos: number) {
     publishLogicalTime(pos);
-    if (pos === 0) {
-      restoreSeeking = false;
-      if (restoreSeekTimer) {
-        clearTimeout(restoreSeekTimer);
-        restoreSeekTimer = null;
-      }
-    }
+    if (pos === 0) stopRestoreSeek();
   }
   function seekDelta(delta: number) {
     if (!video) return;
@@ -770,10 +752,7 @@
         if (pendingSeek > 0) {
           restoreSeeking = true;
           if (restoreSeekTimer) clearTimeout(restoreSeekTimer);
-          restoreSeekTimer = setTimeout(() => {
-            restoreSeeking = false;
-            restoreSeekTimer = null;
-          }, 5000);
+          restoreSeekTimer = setTimeout(stopRestoreSeek, 5000);
         }
       }
       const autoplayIntent = getBool('playback.autoplay') || forceAutoplay;
@@ -795,14 +774,14 @@
   }
   function setAbIn() {
     if (!video) return;
-    abLoop = { ...abLoop, in: currentLogicalTime() };
+    abLoop = withAbPoint(abLoop, 'in', currentLogicalTime());
   }
   function setAbOut() {
     if (!video) return;
-    abLoop = { ...abLoop, out: currentLogicalTime() };
+    abLoop = withAbPoint(abLoop, 'out', currentLogicalTime());
   }
   function toggleAbLoop() {
-    if (abLoop.in == null || abLoop.out == null) return;
+    if (!hasAbRange(abLoop)) return;
     abLoop = { ...abLoop, enabled: !abLoop.enabled };
   }
   function clearAb() {
@@ -1018,20 +997,11 @@
     syncAudioSeek();
   }
   function onSeeked() {
-    if (restoreSeeking) {
-      restoreSeeking = false;
-      if (restoreSeekTimer) {
-        clearTimeout(restoreSeekTimer);
-        restoreSeekTimer = null;
-      }
-    }
+    if (restoreSeeking) stopRestoreSeek();
     syncAudioSeek();
     syncAudioPlayState();
     if (seekUnhideTimer) clearTimeout(seekUnhideTimer);
-    seekUnhideTimer = setTimeout(() => {
-      isSeeking = false;
-      seekUnhideTimer = null;
-    }, 60);
+    seekUnhideTimer = setTimeout(stopSeekMask, 60);
   }
   function onRateChange() {
     if (!video) return;

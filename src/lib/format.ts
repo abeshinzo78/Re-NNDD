@@ -13,20 +13,21 @@ export function formatNumber(n: number | undefined): string {
   return n.toLocaleString('ja-JP');
 }
 
+export const YMD = { year: 'numeric', month: '2-digit', day: '2-digit' } as const;
+
 export function formatDate(iso: string | undefined): string {
   if (!iso) return '';
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString('ja-JP', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
+    return d.toLocaleString('ja-JP', YMD);
   } catch {
     return iso;
   }
 }
+
+export const pick = <V, F>(map: Record<string, V>, key: string | null | undefined, fallback: F) =>
+  key != null && Object.hasOwn(map, key) ? map[key] : fallback;
 
 export function videoUrl(contentId: string | undefined): string | undefined {
   if (!contentId) return undefined;

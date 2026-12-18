@@ -138,13 +138,16 @@ pub async fn plugin_install_from_zip(
         upserted
     };
     let previous_enabled = match db_result {
-        Ok(p) => p,
+        Ok(p) => {
+            installer::finish_install(&install_res);
+            p
+        }
         Err(e) => {
-            if let Err(rm_err) = installer::uninstall(&root, &install_res.manifest.id) {
+            if let Err(rm_err) = installer::rollback_install(&install_res) {
                 tracing::warn!(
                     plugin_id = %install_res.manifest.id,
                     error = %rm_err,
-                    "rollback after DB upsert failure: removing extracted dir failed"
+                    "rollback after DB upsert failure failed"
                 );
             }
             return Err(AppError::from(e));

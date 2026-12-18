@@ -366,7 +366,7 @@ export const SETTING_DEFS = [
 export type SettingKey = (typeof SETTING_DEFS)[number]['key'];
 
 const cache = $state<Record<string, string>>({});
-let loaded = false;
+let loaded = $state(false);
 let loadPromise: Promise<void> | null = null;
 
 const LS_THEME_KEY = 'appearance.theme';
@@ -401,7 +401,7 @@ if (typeof globalThis !== 'undefined') {
 
 export function loadSettings(): Promise<void> {
   if (loadPromise) return loadPromise;
-  loadPromise = (async () => {
+  const attempt = (async () => {
     try {
       const all = await getSettings();
       for (const k of Object.keys(all)) {
@@ -417,7 +417,11 @@ export function loadSettings(): Promise<void> {
       loaded = true;
     }
   })();
-  return loadPromise;
+  loadPromise = attempt;
+  attempt.catch(() => {
+    if (loadPromise === attempt) loadPromise = null;
+  });
+  return attempt;
 }
 
 export function isLoaded(): boolean {
@@ -437,6 +441,11 @@ function parseValue(def: SettingDef<unknown>, raw: string | undefined): unknown 
       const n = Number(raw);
       return Number.isFinite(n) ? n : def.default;
     }
+    case 'select': {
+      if (typeof def.default !== 'number') return raw;
+      const n = raw.trim() === '' ? NaN : Number(raw);
+      return Number.isFinite(n) ? n : def.default;
+    }
     default:
       return raw;
   }
@@ -450,15 +459,9 @@ export function getSetting<T = unknown>(key: SettingKey): T {
   return parseValue(def, cache[key]) as T;
 }
 
-export function getBool(key: SettingKey): boolean {
-  return getSetting<boolean>(key);
-}
-export function getNum(key: SettingKey): number {
-  return getSetting<number>(key);
-}
-export function getStr(key: SettingKey): string {
-  return getSetting<string>(key);
-}
+export const getBool = (key: SettingKey) => getSetting<boolean>(key);
+export const getNum = (key: SettingKey) => getSetting<number>(key);
+export const getStr = (key: SettingKey) => getSetting<string>(key);
 
 export async function setSetting(key: SettingKey, value: unknown): Promise<void> {
   const raw = String(value);

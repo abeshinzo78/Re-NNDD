@@ -3,11 +3,22 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
 
+struct RunningDownload {
+    video_id: String,
+    cancel: watch::Sender<bool>,
+}
+
 #[derive(Default)]
 struct TaskState {
-    running: HashMap<i64, watch::Sender<bool>>,
+    running: HashMap<i64, RunningDownload>,
     other_uses: usize,
     swapping_binary: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartRefused {
+    BinarySwap,
+    SameVideo,
 }
 
 #[derive(Clone, Default)]
@@ -16,24 +27,39 @@ pub struct DownloadTasks {
 }
 
 impl DownloadTasks {
-    #[must_use]
-    pub(crate) fn insert(&self, id: i64, tx: watch::Sender<bool>) -> bool {
+    pub(crate) fn insert(
+        &self,
+        id: i64,
+        video_id: &str,
+        tx: watch::Sender<bool>,
+    ) -> Result<(), StartRefused> {
         let Ok(mut state) = self.inner.lock() else {
-            return false;
+            return Err(StartRefused::BinarySwap);
         };
         if state.swapping_binary {
-            return false;
+            return Err(StartRefused::BinarySwap);
         }
-        if let Some(old) = state.running.insert(id, tx) {
-            let _ = old.send(true);
+        if state
+            .running
+            .iter()
+            .any(|(other, task)| *other != id && task.video_id == video_id)
+        {
+            return Err(StartRefused::SameVideo);
         }
-        true
+        let task = RunningDownload {
+            video_id: video_id.to_string(),
+            cancel: tx,
+        };
+        if let Some(old) = state.running.insert(id, task) {
+            let _ = old.cancel.send(true);
+        }
+        Ok(())
     }
 
     pub(crate) fn cancel(&self, id: i64) {
         if let Ok(state) = self.inner.lock() {
-            if let Some(tx) = state.running.get(&id) {
-                let _ = tx.send(true);
+            if let Some(task) = state.running.get(&id) {
+                let _ = task.cancel.send(true);
             }
         }
     }
@@ -119,7 +145,7 @@ mod tests {
     #[test]
     fn binary_swap_is_refused_while_a_download_runs() {
         let tasks = DownloadTasks::default();
-        assert!(tasks.insert(1, dummy_tx()));
+        assert!(tasks.insert(1, "sm1", dummy_tx()).is_ok());
         assert!(
             tasks.try_begin_binary_swap().is_none(),
             "DL が走っている間は差し替えられない"
@@ -135,12 +161,13 @@ mod tests {
     fn downloads_are_refused_while_a_binary_swap_is_held() {
         let tasks = DownloadTasks::default();
         let guard = tasks.try_begin_binary_swap().unwrap();
-        assert!(
-            !tasks.insert(1, dummy_tx()),
+        assert_eq!(
+            tasks.insert(1, "sm1", dummy_tx()),
+            Err(StartRefused::BinarySwap),
             "差し替え中に DL を通してはいけない"
         );
         drop(guard);
-        assert!(tasks.insert(1, dummy_tx()), "解放後は通る");
+        assert!(tasks.insert(1, "sm1", dummy_tx()).is_ok(), "解放後は通る");
     }
 
     #[test]
@@ -148,7 +175,7 @@ mod tests {
         let tasks = DownloadTasks::default();
         let tx = dummy_tx();
         let mut watcher = tx.subscribe();
-        assert!(tasks.insert(1, tx));
+        assert!(tasks.insert(1, "sm1", tx).is_ok());
 
         tasks.cancel(1);
         assert!(*watcher.borrow_and_update());
@@ -211,8 +238,21 @@ mod tests {
         let tasks = DownloadTasks::default();
         let first = dummy_tx();
         let mut watcher = first.subscribe();
-        assert!(tasks.insert(7, first));
-        assert!(tasks.insert(7, dummy_tx()));
+        assert!(tasks.insert(7, "sm7", first).is_ok());
+        assert!(tasks.insert(7, "sm7", dummy_tx()).is_ok());
         assert!(*watcher.borrow_and_update());
+    }
+
+    #[test]
+    fn the_same_video_cannot_run_in_two_jobs_at_once() {
+        let tasks = DownloadTasks::default();
+        assert!(tasks.insert(1, "sm9", dummy_tx()).is_ok());
+        assert_eq!(
+            tasks.insert(2, "sm9", dummy_tx()),
+            Err(StartRefused::SameVideo)
+        );
+        assert!(tasks.insert(3, "sm10", dummy_tx()).is_ok());
+        tasks.remove(1);
+        assert!(tasks.insert(2, "sm9", dummy_tx()).is_ok());
     }
 }

@@ -1,5 +1,13 @@
-import type { FilterClause, SearchField, SearchQuery, SearchTarget, SortSpec } from '$lib/api';
-import { createPersistedCollection } from './persistedStore';
+import type {
+  FilterClause,
+  JsonFilter,
+  SearchField,
+  SearchQuery,
+  SearchTarget,
+  SortSpec,
+} from '$lib/api';
+import { pick } from '$lib/format';
+import { createPersistedCollection, rand36 } from './persistedStore';
 
 const KEY = 'nndd:smart-playlists';
 
@@ -40,10 +48,11 @@ export type SmartPlaylist = {
 };
 
 const {
-  read,
+  read: listSmartPlaylists,
   write,
   subscribe: subscribeSmartPlaylists,
   getById: getSmartPlaylist,
+  edit,
 } = createPersistedCollection<SmartPlaylist>({
   key: KEY,
   validate: (parsed) =>
@@ -54,25 +63,17 @@ const {
       : [],
   safe: true,
 });
-export { subscribeSmartPlaylists, getSmartPlaylist };
-
-export function listSmartPlaylists(): SmartPlaylist[] {
-  return read();
-}
-
-function newId(): string {
-  return `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-}
+export { subscribeSmartPlaylists, getSmartPlaylist, listSmartPlaylists };
 
 export function createSmartPlaylist(
   name: string,
   filter: SmartPlaylistFilter,
   description?: string,
 ): SmartPlaylist {
-  const list = read();
+  const list = listSmartPlaylists();
   const now = Date.now();
   const p: SmartPlaylist = {
-    id: newId(),
+    id: `sp_${Date.now().toString(36)}_${rand36()}`,
     name: name.trim() || '無題のスマートプレイリスト',
     description: description?.trim() || undefined,
     createdAt: now,
@@ -84,40 +85,34 @@ export function createSmartPlaylist(
   return p;
 }
 
-export function updateSmartPlaylist(
+export const updateSmartPlaylist = (
   id: string,
   patch: Partial<Pick<SmartPlaylist, 'name' | 'description' | 'filter'>>,
-): SmartPlaylist | undefined {
-  const list = read();
-  const p = list.find((x) => x.id === id);
-  if (!p) return undefined;
-  if (patch.name != null) p.name = patch.name.trim() || p.name;
-  if (patch.description !== undefined) p.description = patch.description.trim() || undefined;
-  if (patch.filter != null) p.filter = normalizeFilter(patch.filter);
-  p.updatedAt = Date.now();
-  write(list);
-  return p;
-}
+): SmartPlaylist | undefined =>
+  edit(id, (p) => {
+    if (patch.name != null) p.name = patch.name.trim() || p.name;
+    if (patch.description !== undefined) p.description = patch.description.trim() || undefined;
+    if (patch.filter != null) p.filter = normalizeFilter(patch.filter);
+  });
 
 export function deleteSmartPlaylist(id: string): boolean {
-  const list = read();
-  const before = list.length;
+  const list = listSmartPlaylists();
   const next = list.filter((p) => p.id !== id);
-  if (next.length === before) return false;
+  if (next.length === list.length) return false;
   write(next);
   return true;
 }
 
+export const cleanList = (xs: string[]) =>
+  Array.from(new Set(xs.map((t) => t.trim()).filter((t) => t.length > 0)));
+
 export function normalizeFilter(f: SmartPlaylistFilter): SmartPlaylistFilter {
   const out: SmartPlaylistFilter = {};
   if (f.q && f.q.trim()) out.q = f.q.trim();
-  if (Array.isArray(f.tags)) {
-    const cleaned = Array.from(new Set(f.tags.map((t) => t.trim()).filter((t) => t.length > 0)));
-    if (cleaned.length > 0) out.tags = cleaned;
-  }
-  if (Array.isArray(f.tagsAny)) {
-    const cleaned = Array.from(new Set(f.tagsAny.map((t) => t.trim()).filter((t) => t.length > 0)));
-    if (cleaned.length > 0) out.tagsAny = cleaned;
+  for (const k of ['tags', 'tagsAny'] as const) {
+    const v = f[k];
+    const cleaned = Array.isArray(v) ? cleanList(v) : [];
+    if (cleaned.length > 0) out[k] = cleaned;
   }
   if (f.uploaderId && f.uploaderId.trim()) {
     out.uploaderId = f.uploaderId.trim();
@@ -135,26 +130,19 @@ export function normalizeFilter(f: SmartPlaylistFilter): SmartPlaylistFilter {
   return out;
 }
 
-function mapSortFieldToSearch(sortBy?: string): SearchField | null {
-  switch (sortBy) {
-    case 'posted_at':
-      return 'startTime';
-    case 'view_count':
-      return 'viewCounter';
-    case 'comment_count':
-      return 'commentCounter';
-    case 'mylist_count':
-      return 'mylistCounter';
-    case 'duration_sec':
-      return 'lengthSeconds';
-    default:
-      return null;
-  }
-}
+const SORT_FIELD_TO_SEARCH = {
+  posted_at: 'startTime',
+  view_count: 'viewCounter',
+  comment_count: 'commentCounter',
+  mylist_count: 'mylistCounter',
+  duration_sec: 'lengthSeconds',
+} as const;
 
 const DEFAULT_SORT: SortSpec = { field: 'viewCounter', direction: 'desc' };
 
 const SEARCH_MAX_LIMIT = 100;
+
+const tagEqual = (value: string): JsonFilter => ({ type: 'equal', field: 'tagsExact', value });
 
 export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
   const q = (f.q ?? '').trim();
@@ -164,28 +152,25 @@ export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
   let searchQ = '';
   let targets: SearchTarget[] = ['title'];
   const filters: FilterClause[] = [];
+  const tagFilters: JsonFilter[] = [];
 
   if (q) {
     searchQ = q;
     targets = ['title', 'tags'];
-    for (const t of andTags) {
-      filters.push({ field: 'tagsExact', op: 'eq', value: t });
-    }
   } else if (andTags.length > 0) {
     searchQ = andTags[0];
     targets = ['tagsExact'];
-    for (const t of andTags.slice(1)) {
-      filters.push({ field: 'tagsExact', op: 'eq', value: t });
-    }
   } else if (orTags.length > 0) {
     searchQ = orTags.join(' OR ');
     targets = ['tagsExact'];
   }
-
-  if (f.uploaderId) {
-    const field: SearchField = f.uploaderType === 'channel' ? 'channelId' : 'userId';
-    filters.push({ field, op: 'eq', value: f.uploaderId });
+  for (const t of q ? andTags : andTags.slice(1)) {
+    tagFilters.push(tagEqual(t));
   }
+  if (orTags.length > 0 && (q || andTags.length > 0)) {
+    tagFilters.push({ type: 'or', filters: orTags.map(tagEqual) });
+  }
+
   if (f.minDuration != null) {
     filters.push({ field: 'lengthSeconds', op: 'gte', value: String(f.minDuration) });
   }
@@ -207,7 +192,7 @@ export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
     'channelId',
   ];
 
-  const sortField = mapSortFieldToSearch(f.sortBy);
+  const sortField: SearchField | null = pick(SORT_FIELD_TO_SEARCH, f.sortBy, null);
   const sort: SortSpec = sortField
     ? { field: sortField, direction: f.sortOrder ?? 'desc' }
     : DEFAULT_SORT;
@@ -223,9 +208,40 @@ export function filterToSearchQuery(f: SmartPlaylistFilter): SearchQuery {
     targets,
     fields,
     filters,
+    jsonFilter:
+      tagFilters.length === 0
+        ? undefined
+        : tagFilters.length === 1
+          ? tagFilters[0]
+          : { type: 'and', filters: tagFilters },
     sort,
     limit,
     offset: 0,
+  };
+}
+
+export type SmartUploader = { kind: 'user' | 'channel'; id: string };
+
+export function smartUploaderOf(f: SmartPlaylistFilter): SmartUploader | null {
+  const id = f.uploaderId?.trim();
+  if (!id) return null;
+  return f.uploaderType === 'channel'
+    ? { kind: 'channel', id: id.replace(/^ch/i, '') }
+    : { kind: 'user', id };
+}
+
+const SORT_FIELD_TO_OWNER_LIST = {
+  posted_at: 'registeredAt',
+  view_count: 'viewCount',
+  comment_count: 'commentCount',
+  mylist_count: 'mylistCount',
+  duration_sec: 'duration',
+} as const;
+
+export function ownerListSort(f: SmartPlaylistFilter): { key: string; order: 'asc' | 'desc' } {
+  return {
+    key: pick(SORT_FIELD_TO_OWNER_LIST, f.sortBy, 'viewCount'),
+    order: f.sortOrder ?? 'desc',
   };
 }
 

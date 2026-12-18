@@ -77,7 +77,7 @@ describe('OwnerListTab', () => {
     expect(tab.videos).toEqual([]);
   });
 
-  test('a failed video load shows an empty list', async () => {
+  test('a failed video load is reported instead of an empty list', async () => {
     const tab = new OwnerListTab<Item>(
       () => 'u1',
       async () => ({ items: [] }),
@@ -86,5 +86,47 @@ describe('OwnerListTab', () => {
     await tab.toggle('ml1');
     expect(tab.expandedId).toBe('ml1');
     expect(tab.videos).toEqual([]);
+    expect(tab.videosError).toBe('x');
+    expect(tab.videosLoading).toBe(false);
+  });
+
+  test('a late answer for a previously opened entry is dropped', async () => {
+    const answers = new Map([
+      ['A', deferred<{ items: UserVideoItem[] }>()],
+      ['B', deferred<{ items: UserVideoItem[] }>()],
+    ]);
+    const tab = new OwnerListTab<Item>(
+      () => 'u1',
+      async () => ({ items: [] }),
+      (id) => answers.get(id)!.promise,
+    );
+    const a = tab.toggle('A');
+    const b = tab.toggle('B');
+    const videoB = { contentId: 'sm2', title: 'b' } as UserVideoItem;
+    answers.get('B')!.resolve({ items: [videoB] });
+    await b;
+    expect(tab.videosLoading).toBe(false);
+    answers.get('A')!.resolve({ items: [video] });
+    await a;
+    expect(tab.expandedId).toBe('B');
+    expect(tab.videos).toEqual([videoB]);
+    expect(tab.videosLoading).toBe(false);
+  });
+
+  test('an answer that arrives after closing the entry is dropped', async () => {
+    const d = deferred<{ items: UserVideoItem[] }>();
+    const tab = new OwnerListTab<Item>(
+      () => 'u1',
+      async () => ({ items: [] }),
+      () => d.promise,
+    );
+    const p = tab.toggle('A');
+    tab.collapse();
+    d.reject('late failure');
+    await p;
+    expect(tab.expandedId).toBeNull();
+    expect(tab.videos).toEqual([]);
+    expect(tab.videosError).toBeNull();
+    expect(tab.videosLoading).toBe(false);
   });
 });

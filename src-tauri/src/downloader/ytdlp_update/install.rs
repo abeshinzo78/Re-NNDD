@@ -92,7 +92,12 @@ async fn install_update_run(
     let tmp = dir.join(format!("{TEMP_PREFIX}{}", std::process::id()));
 
     state.set_phase("downloading", Some(&version_str));
-    let expected = client.expected_sha256(&release).await;
+    let Some(expected) = client.expected_sha256(&release).await else {
+        return Err(AppError::Other(format!(
+            "yt-dlp {version_str} の SHA2-256SUMS を取得できなかったため、更新を中止しました。\
+             今の yt-dlp はそのまま使えます。"
+        )));
+    };
     let downloaded = match client
         .download_asset(&release.asset_url, &tmp, |done, total| {
             state.set_bytes(done, total);
@@ -107,26 +112,14 @@ async fn install_update_run(
     };
 
     state.set_phase("verifying", Some(&version_str));
-    let sha256_verified = match expected {
-        Some(want) => {
-            if want != downloaded.sha256 {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(AppError::Other(format!(
-                    "yt-dlp {version_str} の SHA-256 が一致しません (期待 {want} / 実測 {})。\
-                     ダウンロードが壊れているか、途中で差し替えられた可能性があります。",
-                    downloaded.sha256
-                )));
-            }
-            true
-        }
-        None => {
-            tracing::warn!(
-                version = %version_str,
-                "SHA2-256SUMS を取得できなかったのでハッシュ照合をスキップした"
-            );
-            false
-        }
-    };
+    if expected != downloaded.sha256 {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(AppError::Other(format!(
+            "yt-dlp {version_str} の SHA-256 が一致しません (期待 {expected} / 実測 {})。\
+             ダウンロードが壊れているか、途中で差し替えられた可能性があります。",
+            downloaded.sha256
+        )));
+    }
 
     set_executable(&tmp).await?;
     let Some(installed_version) = probe_version(&tmp.to_string_lossy()).await else {
@@ -161,7 +154,6 @@ async fn install_update_run(
         version = %installed_version,
         path = %dest.display(),
         bytes = downloaded.bytes,
-        sha256_verified,
         "yt-dlp を更新した"
     );
 
@@ -169,7 +161,7 @@ async fn install_update_run(
         version: installed_version.to_string(),
         path: dest.to_string_lossy().into_owned(),
         bytes: downloaded.bytes,
-        sha256_verified,
+        sha256_verified: true,
         channel: channel.as_str().to_string(),
     })
 }
