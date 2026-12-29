@@ -10,6 +10,7 @@ use crate::library::db::LibraryHandle;
 use crate::library::videos;
 use crate::local_server::LocalServer;
 
+use super::watch::validate_domand_url;
 use super::{app_data_dir, validate_video_id, video_dir};
 
 const KEPT_VIDEO_FILES: [&str; 6] = [
@@ -195,6 +196,7 @@ pub async fn extract_online_frame(
     seek_sec: f64,
     app: tauri::AppHandle,
 ) -> Result<Option<String>> {
+    validate_domand_url(&hls_url)?;
     Ok(encode_png(
         ffmpeg::extract_frame_from_url(Some(&app), &hls_url, seek_sec).await,
     ))

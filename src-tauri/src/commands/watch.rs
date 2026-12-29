@@ -385,7 +385,7 @@ fn hls_resource_kind(url: &str, size: usize) -> &'static str {
     }
 }
 
-fn validate_domand_url(raw: &str) -> Result<()> {
+pub(super) fn validate_domand_url(raw: &str) -> Result<()> {
     let url = url::Url::parse(raw).map_err(ApiError::from)?;
     if url.scheme() != "https" {
         return Err(AppError::Other("HLS URL must use https".into()));
@@ -430,6 +430,9 @@ mod tests {
         assert!(validate_domand_url("http://delivery.domand.nicovideo.jp/x").is_err());
         assert!(validate_domand_url("https://example.com/x").is_err());
         assert!(validate_domand_url("not a url").is_err());
+        assert!(validate_domand_url("file:///etc/passwd").is_err());
+        assert!(validate_domand_url("concat:https://delivery.domand.nicovideo.jp/x").is_err());
+        assert!(validate_domand_url("https://delivery.domand.nicovideo.jp@example.com/x").is_err());
     }
 
     #[test]
