@@ -89,10 +89,7 @@ pub async fn delete_library_video(
 
 fn build_local_media_url(video_id: &str, file: &str, server: &LocalServer) -> Result<String> {
     validate_video_id(video_id)?;
-    Ok(format!(
-        "http://127.0.0.1:{}/v/{}/{}",
-        server.port, video_id, file
-    ))
+    Ok(format!("{}{video_id}/{file}", server.base_url()))
 }
 
 #[tauri::command]

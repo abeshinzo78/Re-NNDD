@@ -17,7 +17,6 @@ use crate::api::auth::SessionStore;
 use crate::downloader::tasks::DownloadTasks;
 use crate::downloader::ytdlp_update::YtdlpUpdateState;
 use crate::library::db::LibraryHandle;
-use crate::local_server::LocalServer;
 use crate::plugins::runtime::PluginRuntime;
 
 fn init_tracing() {
@@ -80,9 +79,13 @@ pub fn run() {
 
             let videos_root = data_dir.join("videos");
             std::fs::create_dir_all(&videos_root).map_err(|e| format!("create videos dir: {e}"))?;
-            let port =
-                local_server::start(videos_root).map_err(|e| format!("local server start: {e}"))?;
-            app.manage(LocalServer { port });
+            let dev_origin = tauri::is_dev()
+                .then(|| app.config().build.dev_url.as_ref())
+                .flatten()
+                .map(|url| url.origin().ascii_serialization());
+            let local_server = local_server::start(videos_root, dev_origin.as_deref())
+                .map_err(|e| format!("local server start: {e}"))?;
+            app.manage(local_server);
 
             let plugins_dir = data_dir.join("plugins");
             if let Err(e) = std::fs::create_dir_all(&plugins_dir) {

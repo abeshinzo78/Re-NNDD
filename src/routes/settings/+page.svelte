@@ -614,7 +614,7 @@
         <dt>DB 場所</dt>
         <dd><code>{appInfo.dbPath}</code></dd>
         <dt>ローカルサーバ</dt>
-        <dd><code>http://127.0.0.1:{appInfo.localServerPort}/v/</code></dd>
+        <dd><code>{appInfo.localServerUrl}</code></dd>
         <dt>ライブラリ動画数</dt>
         <dd>{appInfo.libraryVideoCount} 本 ({formatBytes(appInfo.libraryVideosSizeBytes)})</dd>
         <dt>yt-dlp</dt>
