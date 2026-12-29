@@ -16,7 +16,7 @@ static_regex!(
     r#"<meta name="server-response" content="([^"]*)""#
 );
 
-pub fn server_response_meta(html: &str) -> Option<&str> {
+fn server_response_meta(html: &str) -> Option<&str> {
     meta_regex()
         .captures(html)
         .and_then(|c| c.get(1))
