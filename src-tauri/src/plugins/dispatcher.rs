@@ -153,15 +153,12 @@ async fn handle_net_fetch(payload: Value) -> Result<Value, DispatchError> {
     let resolved = resolve_public_addrs(host, port).await?;
     let method = parse_method(req.method.as_deref())?;
 
-    let mut client_builder = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .user_agent("Re-NNDD-plugin/0.1")
         .timeout(NET_FETCH_TIMEOUT)
         .connect_timeout(NET_FETCH_CONNECT_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none());
-    for addr in &resolved {
-        client_builder = client_builder.resolve(host, *addr);
-    }
-    let client = client_builder
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &resolved)
         .build()
         .map_err(|e| DispatchError::Upstream(format!("reqwest build: {e}")))?;
     let mut builder = client.request(method, parsed.as_str());
