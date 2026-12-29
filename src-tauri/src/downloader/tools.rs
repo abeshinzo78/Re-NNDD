@@ -207,8 +207,8 @@ pub fn invalidate() {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn tokio_command<S: AsRef<std::ffi::OsStr>>(program: S) -> tokio::process::Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = tokio::process::Command::new(program);
+    cmd.kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
@@ -238,6 +238,32 @@ mod tests {
         } else {
             assert_eq!(name, "yt-dlp");
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_a_child_stops_the_process() {
+        use tokio::io::AsyncReadExt;
+
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "60", "127.0.0.1"])
+        } else {
+            ("sleep", &["60"])
+        };
+        let mut child = tokio_command(program)
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        drop(child);
+
+        let mut out = Vec::new();
+        let closed = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            stdout.read_to_end(&mut out),
+        )
+        .await;
+        assert!(closed.is_ok(), "the child kept running");
     }
 
     #[test]
