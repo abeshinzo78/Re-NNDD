@@ -67,6 +67,17 @@ pub fn run() {
 
             app.manage(Arc::clone(&library));
 
+            crate::downloader::cookie_file::purge_leftovers(&data_dir);
+            tauri::async_runtime::spawn_blocking({
+                let data_dir = data_dir.clone();
+                move || {
+                    crate::downloader::cookie_file::purge_legacy_leftovers(
+                        &data_dir,
+                        &std::env::temp_dir(),
+                    );
+                }
+            });
+
             let videos_root = data_dir.join("videos");
             std::fs::create_dir_all(&videos_root).map_err(|e| format!("create videos dir: {e}"))?;
             let port =

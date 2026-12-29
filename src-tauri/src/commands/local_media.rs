@@ -12,12 +12,11 @@ use crate::local_server::LocalServer;
 
 use super::{app_data_dir, validate_video_id, video_dir};
 
-const KEPT_VIDEO_FILES: [&str; 7] = [
+const KEPT_VIDEO_FILES: [&str; 6] = [
     "video.mp4",
     "audio.mp4",
     "thumbnail.jpg",
     "description.txt",
-    ".cookies.txt",
     ".src-video.mp4",
     ".src-audio.mp4",
 ];
@@ -221,18 +220,19 @@ mod tests {
         for name in KEPT_VIDEO_FILES {
             tokio::fs::write(dir.join(name), b"keep").await.unwrap();
         }
-        for name in ["meta.json", "video.info.json"] {
+        for name in ["meta.json", "video.info.json", ".cookies.txt"] {
             tokio::fs::write(dir.join(name), b"0123456789")
                 .await
                 .unwrap();
         }
 
-        assert_eq!(remove_unneeded_files(root.path()).await.unwrap(), 20);
+        assert_eq!(remove_unneeded_files(root.path()).await.unwrap(), 30);
         for name in KEPT_VIDEO_FILES {
             assert!(dir.join(name).exists(), "{name} を消してはいけない");
         }
         assert!(!dir.join("meta.json").exists());
         assert!(!dir.join("video.info.json").exists());
+        assert!(!dir.join(".cookies.txt").exists());
     }
 
     #[tokio::test]
