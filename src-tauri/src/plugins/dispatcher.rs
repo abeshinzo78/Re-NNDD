@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -274,26 +274,45 @@ fn host_is_disallowed(host: &str) -> Option<&'static str> {
 
 fn ip_is_private(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4.is_documentation()
-                || v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 0x40
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-                || v6
-                    .to_ipv4_mapped()
-                    .map(|v4| ip_is_private(IpAddr::V4(v4)))
-                    .unwrap_or(false)
-        }
+        IpAddr::V4(v4) => ipv4_is_private(v4),
+        IpAddr::V6(v6) => ipv6_is_private(v6) || embedded_ipv4(v6).is_some_and(ipv4_is_private),
     }
+}
+
+fn ipv4_is_private(v4: Ipv4Addr) -> bool {
+    let [a, b, c, _] = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_multicast()
+        || a == 0
+        || (a == 100 && (b & 0xC0) == 0x40)
+        || (a, b, c) == (192, 0, 0)
+}
+
+fn ipv6_is_private(v6: Ipv6Addr) -> bool {
+    const DOCUMENTATION: [u16; 2] = [0x2001, 0xdb8];
+
+    let segments = v6.segments();
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || (segments[0] & 0xfe00) == 0xfc00
+        || matches!(segments[0] & 0xffc0, 0xfe80 | 0xfec0)
+        || segments.starts_with(&DOCUMENTATION)
+}
+
+fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    let (high, low) = match v6.segments() {
+        [0, 0, 0, 0, 0, 0 | 0xffff, high, low]
+        | [0, 0, 0, 0, 0xffff, 0, high, low]
+        | [0x64, 0xff9b, 0, 0, 0, 0, high, low]
+        | [0x2002, high, low, ..] => (high, low),
+        _ => return None,
+    };
+    Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
 }
 
 fn is_safe_request_header(name: &str) -> bool {
@@ -703,6 +722,50 @@ mod tests {
         assert!(host_is_disallowed("fe80::1").is_some());
         assert!(host_is_disallowed("::ffff:127.0.0.1").is_some());
         assert!(host_is_disallowed("2001:4860:4860::8888").is_none());
+    }
+
+    #[test]
+    fn host_blocklist_covers_other_non_public_ranges() {
+        for ip in [
+            "0.1.2.3",
+            "192.0.0.170",
+            "224.0.0.251",
+            "ff02::fb",
+            "fec0::1",
+            "2001:db8::1",
+        ] {
+            assert!(host_is_disallowed(ip).is_some(), "{ip}");
+        }
+    }
+
+    #[test]
+    fn host_blocklist_follows_the_ipv4_address_inside_ipv6() {
+        for ip in [
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::10.0.0.1",
+            "2002:7f00:1::",
+            "2002:c0a8:101::1",
+            "::10.0.0.1",
+            "::ffff:0:10.0.0.1",
+        ] {
+            assert!(host_is_disallowed(ip).is_some(), "{ip}");
+        }
+        for ip in ["64:ff9b::8.8.8.8", "2002:808:808::1", "::ffff:8.8.8.8"] {
+            assert!(host_is_disallowed(ip).is_none(), "{ip}");
+        }
+    }
+
+    #[test]
+    fn host_blocklist_allows_ranges_that_proxies_hand_out_for_public_hosts() {
+        assert!(host_is_disallowed("198.18.0.1").is_none());
+        assert!(host_is_disallowed("240.0.0.1").is_none());
+    }
+
+    #[test]
+    fn host_blocklist_allows_prefixes_that_also_route_to_public_hosts() {
+        for ip in ["2001:0:4136:e378:8000:63bf:3fff:fdd2", "64:ff9b:1::808:808"] {
+            assert!(host_is_disallowed(ip).is_none(), "{ip}");
+        }
     }
 
     #[test]
