@@ -278,6 +278,7 @@ pub async fn fetch_hls_resource(
     store: State<'_, Arc<SessionStore>>,
 ) -> Result<tauri::ipc::Response> {
     validate_domand_url(&url)?;
+    let log_url = nvapi::without_url_queries(&url);
 
     let client = nvapi::build_plain_http()?;
     let mut request = client.get(&url).header(header::REFERER, NICOVIDEO_REFERER);
@@ -291,7 +292,7 @@ pub async fn fetch_hls_resource(
     }
 
     tracing::debug!(
-        %url,
+        url = %log_url,
         range_start,
         range_end,
         ?effective_range,
@@ -313,7 +314,7 @@ pub async fn fetch_hls_resource(
     if let Some(expected) = content_length {
         if (bytes.len() as u64) < expected {
             tracing::warn!(
-                %url,
+                url = %log_url,
                 got = bytes.len(),
                 expected,
                 ?content_encoding,
@@ -322,13 +323,14 @@ pub async fn fetch_hls_resource(
         }
     }
 
-    let head_hex: String = bytes.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let kind = hls_resource_kind(&url, bytes.len());
+    let head_hex = (kind != AES_KEY_KIND).then(|| hex_head(&bytes));
     tracing::debug!(
-        %url,
+        url = %log_url,
         %status,
         size = bytes.len(),
-        %head_hex,
-        kind = %hls_resource_kind(&url, bytes.len()),
+        head_hex,
+        %kind,
         ?content_type,
         "HLS resource fetched"
     );
@@ -339,7 +341,7 @@ pub async fn fetch_hls_resource(
         let cf_pop = header_str("x-amz-cf-pop").unwrap_or("");
         let server = header_str(header::SERVER.as_str()).unwrap_or("");
         tracing::warn!(
-            %url,
+            url = %log_url,
             %status,
             cf_id,
             cf_pop,
@@ -348,7 +350,7 @@ pub async fn fetch_hls_resource(
             "HLS resource fetch failed"
         );
         return Err(AppError::Other(format!(
-            "HLS resource fetch failed ({status}): {url}"
+            "HLS resource fetch failed ({status}): {log_url}"
         )));
     }
 
@@ -363,9 +365,15 @@ fn byte_range_header(range_start: Option<u64>, range_end: Option<u64>) -> Option
     }
 }
 
+const AES_KEY_KIND: &str = "aes-key";
+
+fn hex_head(bytes: &[u8]) -> String {
+    bytes.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
 fn hls_resource_kind(url: &str, size: usize) -> &'static str {
     if size == 16 {
-        "aes-key"
+        AES_KEY_KIND
     } else if url.contains("/init") || url.contains("init.cmfv") {
         "init-segment"
     } else if url.contains(".cmfv") || url.contains("/seg") {
@@ -391,7 +399,7 @@ fn validate_domand_url(raw: &str) -> Result<()> {
     ) {
         Ok(())
     } else {
-        tracing::warn!(%host, url = raw, "HLS URL rejected: host not in allowlist");
+        tracing::warn!(%host, "HLS URL rejected: host not in allowlist");
         Err(AppError::Other(format!("HLS host is not allowed: {host}")))
     }
 }

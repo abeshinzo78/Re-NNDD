@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use crate::api::auth::SessionStore;
-use crate::api::nvapi::{BROWSER_UA, DOMAND_FETCH_HEADERS, NICOVIDEO_REFERER};
+use crate::api::nvapi::{self, BROWSER_UA, DOMAND_FETCH_HEADERS, NICOVIDEO_REFERER};
 use crate::downloader::tools;
 use crate::error::ApiError;
 
@@ -153,6 +153,7 @@ pub async fn extract_frame_from_url(
         return None;
     }
     let cookie_header = session_cookie_header(app);
+    let log_url = nvapi::without_url_queries(url);
 
     let mut cmd = tools::tokio_command(&ff.command);
     cmd.arg("-hide_banner")
@@ -179,7 +180,7 @@ pub async fn extract_frame_from_url(
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
             tracing::warn!(
-                %url,
+                url = %log_url,
                 seek_sec,
                 %error,
                 "failed to spawn ffmpeg for remote frame extraction"
@@ -187,7 +188,7 @@ pub async fn extract_frame_from_url(
             return None;
         }
         Err(_) => {
-            tracing::warn!(%url, seek_sec, "ffmpeg remote frame extraction timed out");
+            tracing::warn!(url = %log_url, seek_sec, "ffmpeg remote frame extraction timed out");
             return None;
         }
     };
@@ -195,16 +196,16 @@ pub async fn extract_frame_from_url(
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr);
         tracing::warn!(
-            %url,
+            url = %log_url,
             seek_sec,
-            stderr = %stderr,
+            stderr = %nvapi::without_url_queries(&stderr),
             "ffmpeg remote frame extraction failed"
         );
         return None;
     }
     if result.stdout.is_empty() {
         tracing::warn!(
-            %url,
+            url = %log_url,
             seek_sec,
             "ffmpeg remote frame extraction returned empty stdout"
         );

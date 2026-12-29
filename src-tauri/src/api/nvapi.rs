@@ -1,9 +1,13 @@
+use std::borrow::Cow;
 use std::time::Duration;
 
 use reqwest::{header, StatusCode};
 use serde_json::Value;
 
 use crate::error::ApiError;
+use crate::util::static_regex;
+
+static_regex!(url_query_regex, r#"(https?://[^\s?'"]+)\?[^\s'"]*"#);
 
 pub const NVAPI_BASE: &str = "https://nvapi.nicovideo.jp";
 pub const FRONTEND_ID: &str = "6";
@@ -106,6 +110,10 @@ pub fn body_preview(body: &[u8], max_chars: usize) -> String {
         .collect()
 }
 
+pub fn without_url_queries(text: &str) -> Cow<'_, str> {
+    url_query_regex().replace_all(text, "$1")
+}
+
 pub fn error_code(body: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(body).ok()?;
     value
@@ -159,6 +167,21 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn signed_queries_are_dropped_from_log_text() {
+        assert_eq!(
+            without_url_queries("https://h.example/a/b.m3u8?Policy=p&Signature=s"),
+            "https://h.example/a/b.m3u8"
+        );
+        assert_eq!(
+            without_url_queries(
+                "[https @ 0x1] error\n'https://h.example/1.key?session=s': 403 why?\nhttps://h.example/2"
+            ),
+            "[https @ 0x1] error\n'https://h.example/1.key': 403 why?\nhttps://h.example/2"
+        );
+        assert_eq!(without_url_queries("plain"), "plain");
     }
 
     #[test]
