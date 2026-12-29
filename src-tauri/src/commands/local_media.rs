@@ -181,6 +181,7 @@ pub async fn extract_video_frame(
     seek_sec: f64,
     app: tauri::AppHandle,
 ) -> Result<Option<String>> {
+    validate_video_id(&video_id)?;
     let video_path = video_dir(&app_data_dir(&app)?, &video_id).join("video.mp4");
     if !video_path.exists() {
         return Ok(None);

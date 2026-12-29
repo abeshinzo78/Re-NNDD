@@ -37,6 +37,11 @@ pub async fn fetch_ranking_html(url: String) -> Result<String> {
 
 fn validate_ranking_url(url: &str) -> Result<()> {
     let parsed = url::Url::parse(url).map_err(|e| AppError::Other(format!("invalid url: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(AppError::Other(format!(
+            "ランキング取得は https のみ許可: {url}"
+        )));
+    }
     let host = parsed.host_str().unwrap_or("");
     if host != "www.nicovideo.jp" {
         return Err(AppError::Other(format!(
@@ -278,6 +283,7 @@ mod tests {
     fn ranking_urls_are_limited_to_the_ranking_pages() {
         assert!(validate_ranking_url("https://www.nicovideo.jp/ranking/genre/all").is_ok());
         assert!(validate_ranking_url("https://www.nicovideo.jp/watch/sm9").is_err());
+        assert!(validate_ranking_url("http://www.nicovideo.jp/ranking/genre/all").is_err());
         assert!(validate_ranking_url("https://evil.example/ranking/x").is_err());
         assert!(validate_ranking_url("not a url").is_err());
     }
