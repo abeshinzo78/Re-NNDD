@@ -1,4 +1,5 @@
 pub mod burnin;
+pub mod cookie_file;
 pub mod ffmpeg;
 pub mod job;
 pub mod tasks;

@@ -4,6 +4,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::LibraryError;
 
+const SECRET_PREFIX: &str = "auth.";
+
+pub fn is_secret(key: &str) -> bool {
+    key.starts_with(SECRET_PREFIX)
+}
+
 pub fn get(conn: &Connection, key: &str) -> Result<Option<String>, LibraryError> {
     let v = conn
         .query_row(
@@ -36,6 +42,12 @@ pub fn get_all(conn: &Connection) -> Result<HashMap<String, String>, LibraryErro
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows.into_iter().collect())
+}
+
+pub fn get_all_public(conn: &Connection) -> Result<HashMap<String, String>, LibraryError> {
+    let mut all = get_all(conn)?;
+    all.retain(|key, _| !is_secret(key));
+    Ok(all)
 }
 
 #[cfg(test)]
@@ -82,6 +94,21 @@ mod tests {
         let removed = delete(&conn, "k").unwrap();
         assert_eq!(removed, 1);
         assert!(get(&conn, "k").unwrap().is_none());
+    }
+
+    #[test]
+    fn public_settings_leave_out_the_login_session() {
+        let conn = setup();
+        set(&conn, "auth.user_session", "secret").unwrap();
+        set(&conn, "appearance.theme", "dark").unwrap();
+        set(&conn, "plugin:auth.example:k", "v").unwrap();
+        let public = get_all_public(&conn).unwrap();
+        assert_eq!(public.len(), 2);
+        assert!(!public.contains_key("auth.user_session"));
+        assert_eq!(
+            get(&conn, "auth.user_session").unwrap().as_deref(),
+            Some("secret")
+        );
     }
 
     #[test]

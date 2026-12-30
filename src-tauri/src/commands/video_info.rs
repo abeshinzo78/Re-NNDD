@@ -44,6 +44,7 @@ pub async fn fetch_related_videos(
     limit: Option<i32>,
     store: State<'_, Arc<SessionStore>>,
 ) -> Result<Vec<RelatedVideoItem>> {
+    validate_video_id(&video_id)?;
     let limit = limit.unwrap_or(12).min(50);
     let client = build_nv_client()?;
     let cookie = store.cookie_header();

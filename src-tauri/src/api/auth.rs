@@ -356,6 +356,11 @@ mod tests {
     }
 
     #[test]
+    fn the_session_is_stored_under_a_secret_key() {
+        assert!(settings::is_secret(SETTINGS_KEY));
+    }
+
+    #[test]
     fn a_failed_save_keeps_the_current_session() {
         let broken = rusqlite::Connection::open_in_memory().unwrap();
         let store = SessionStore::empty();

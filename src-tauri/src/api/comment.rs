@@ -53,6 +53,18 @@ pub trait CommentApi: Send + Sync {
     async fn fetch_comments(&self, setup: &NvCommentSetup) -> Result<Vec<Comment>, ApiError>;
 }
 
+fn ensure_niconico_server(server: &str) -> Result<(), ApiError> {
+    let url = url::Url::parse(server)?;
+    let host = url.host_str().unwrap_or("");
+    if url.scheme() == "https" && (host == "nicovideo.jp" || host.ends_with(".nicovideo.jp")) {
+        Ok(())
+    } else {
+        Err(ApiError::InvalidQuery(format!(
+            "comment server must be https on nicovideo.jp: {server:?}"
+        )))
+    }
+}
+
 fn is_thread_key_error(error: &ApiError) -> bool {
     match error {
         ApiError::ServerError { status, message } => {
@@ -119,6 +131,7 @@ impl ThreadsClient {
         &self,
         setup: &NvCommentSetup,
     ) -> Result<Vec<Comment>, ApiError> {
+        ensure_niconico_server(&setup.server)?;
         self.fetch_with_retries(setup, &PATIENT_RETRY_DELAYS).await
     }
 
@@ -216,6 +229,7 @@ impl ThreadsClient {
 #[async_trait]
 impl CommentApi for ThreadsClient {
     async fn fetch_comments(&self, setup: &NvCommentSetup) -> Result<Vec<Comment>, ApiError> {
+        ensure_niconico_server(&setup.server)?;
         self.fetch_with_retries(setup, &INTERACTIVE_RETRY_DELAYS)
             .await
     }
@@ -363,6 +377,39 @@ mod tests {
         ThreadsClient::new(std::sync::Arc::new(SessionStore::empty()))
             .unwrap()
             .with_nvapi_base(server.url())
+    }
+
+    #[test]
+    fn comment_servers_must_be_https_on_niconico() {
+        assert!(ensure_niconico_server("https://public.nvcomment.nicovideo.jp").is_ok());
+        assert!(ensure_niconico_server("https://nvcomment.nicovideo.jp/").is_ok());
+        for bad in [
+            "http://public.nvcomment.nicovideo.jp",
+            "https://example.com",
+            "https://evilnicovideo.jp",
+            "https://nicovideo.jp.example.com",
+            "https://public.nvcomment.nicovideo.jp@example.com",
+            "https://127.0.0.1:8080",
+            "not a url",
+            "",
+        ] {
+            assert!(ensure_niconico_server(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_session_is_never_sent_to_another_host() {
+        let mut server = mockito::Server::new_async().await;
+        let threads = server
+            .mock("POST", "/v1/threads")
+            .expect(0)
+            .create_async()
+            .await;
+        let client = client_for(&server);
+        let setup = setup_for(&server);
+        assert!(client.fetch_comments(&setup).await.is_err());
+        assert!(client.fetch_comments_patiently(&setup).await.is_err());
+        threads.assert_async().await;
     }
 
     const INVALID_TOKEN: &str = r#"{"meta":{"status":400,"errorCode":"INVALID_TOKEN"}}"#;

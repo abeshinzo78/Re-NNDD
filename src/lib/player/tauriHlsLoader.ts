@@ -37,6 +37,15 @@ function hexHead(bytes: Uint8Array, n: number): string {
   return [...bytes.slice(0, n)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export function describeResource(context: LoaderContext, bytes: Uint8Array): string {
+  const kind = classifyUrl(context.url, bytes.byteLength);
+  const firstHex = kind === 'aes-key' ? '' : `firstHex=${hexHead(bytes, 16)} `;
+  return (
+    `kind=${kind} bytes=${bytes.byteLength} ${firstHex}respType=${context.responseType} ` +
+    `url=${context.url.split('?')[0].slice(-80)}`
+  );
+}
+
 export class TauriHlsLoader implements Loader<LoaderContext> {
   context: LoaderContext | null = null;
   stats: LoaderStats = emptyStats();
@@ -78,19 +87,7 @@ export class TauriHlsLoader implements Loader<LoaderContext> {
 
         const data = context.responseType === 'arraybuffer' ? buffer : decodeUtf8(bytes);
 
-        const kind = classifyUrl(context.url, bytes.byteLength);
-
-        console.debug(
-          `[TauriHlsLoader] OK kind=${kind} bytes=${bytes.byteLength} ` +
-            `firstHex=${hexHead(bytes, 16)} respType=${context.responseType} ` +
-            `url=${context.url.slice(-80)}`,
-        );
-
-        if (kind === 'aes-key' && bytes.byteLength !== 16) {
-          console.warn(
-            `[TauriHlsLoader] unexpected AES key size: ${bytes.byteLength} (expected 16)`,
-          );
-        }
+        console.debug(`[TauriHlsLoader] OK ${describeResource(context, bytes)}`);
 
         callbacks.onSuccess({ url: context.url, data, code: 200 }, this.stats, context, null);
       } catch (e) {

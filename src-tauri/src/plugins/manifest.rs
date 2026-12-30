@@ -139,6 +139,16 @@ pub fn is_valid_plugin_id(s: &str) -> bool {
     true
 }
 
+pub fn is_portable_plugin_id(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or(id);
+    let is_device_name = matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|port| {
+            stem.strip_prefix(port)
+                .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+        });
+    !id.ends_with('.') && !is_device_name
+}
+
 fn is_valid_entry(s: &str) -> bool {
     if s.is_empty() || s.len() > 200 {
         return false;
@@ -180,6 +190,24 @@ mod tests {
         })
         .to_string();
         assert!(PluginManifest::parse_and_validate(&j, None).is_err());
+    }
+
+    #[test]
+    fn portable_ids_keep_their_own_folder_on_windows() {
+        for id in [
+            "com.example.demo",
+            "a.b",
+            "console",
+            "com10",
+            "com.1",
+            "null",
+        ] {
+            assert!(is_portable_plugin_id(id), "{id}");
+        }
+        for id in ["demo.", "demo..", "con", "nul.demo", "com1", "lpt9.x"] {
+            assert!(is_valid_plugin_id(id), "{id}");
+            assert!(!is_portable_plugin_id(id), "{id}");
+        }
     }
 
     #[test]

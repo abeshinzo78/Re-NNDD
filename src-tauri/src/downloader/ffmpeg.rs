@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use crate::api::auth::SessionStore;
-use crate::api::nvapi::{BROWSER_UA, DOMAND_FETCH_HEADERS, NICOVIDEO_REFERER};
+use crate::api::nvapi::{self, BROWSER_UA, DOMAND_FETCH_HEADERS, NICOVIDEO_REFERER};
 use crate::downloader::tools;
 use crate::error::ApiError;
 
@@ -15,10 +15,8 @@ pub enum MuxOutcome {
     FfmpegFailed { stderr: String },
 }
 
-fn session_cookie_header(app: Option<&tauri::AppHandle>) -> Option<String> {
-    let app = app?;
-    let store = app.state::<Arc<SessionStore>>();
-    store.inner().cookie_header()
+fn domand_cookie(session: &SessionStore) -> Option<String> {
+    session.domand_bid().map(|bid| format!("domand_bid={bid}"))
 }
 
 fn domand_headers(cookie_header: Option<&str>) -> String {
@@ -152,7 +150,8 @@ pub async fn extract_frame_from_url(
     if !ff.is_found() {
         return None;
     }
-    let cookie_header = session_cookie_header(app);
+    let cookie_header = app.and_then(|app| domand_cookie(&app.state::<Arc<SessionStore>>()));
+    let log_url = nvapi::without_url_queries(url);
 
     let mut cmd = tools::tokio_command(&ff.command);
     cmd.arg("-hide_banner")
@@ -179,7 +178,7 @@ pub async fn extract_frame_from_url(
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
             tracing::warn!(
-                %url,
+                url = %log_url,
                 seek_sec,
                 %error,
                 "failed to spawn ffmpeg for remote frame extraction"
@@ -187,7 +186,7 @@ pub async fn extract_frame_from_url(
             return None;
         }
         Err(_) => {
-            tracing::warn!(%url, seek_sec, "ffmpeg remote frame extraction timed out");
+            tracing::warn!(url = %log_url, seek_sec, "ffmpeg remote frame extraction timed out");
             return None;
         }
     };
@@ -195,16 +194,16 @@ pub async fn extract_frame_from_url(
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr);
         tracing::warn!(
-            %url,
+            url = %log_url,
             seek_sec,
-            stderr = %stderr,
+            stderr = %nvapi::without_url_queries(&stderr),
             "ffmpeg remote frame extraction failed"
         );
         return None;
     }
     if result.stdout.is_empty() {
         tracing::warn!(
-            %url,
+            url = %log_url,
             seek_sec,
             "ffmpeg remote frame extraction returned empty stdout"
         );
@@ -309,9 +308,18 @@ mod tests {
              sec-ch-ua-platform: \"Linux\"\r\n";
         assert_eq!(domand_headers(None), expected);
         assert_eq!(
-            domand_headers(Some("user_session=a; domand_bid=b")),
-            format!("{expected}Cookie: user_session=a; domand_bid=b\r\n")
+            domand_headers(Some("domand_bid=b")),
+            format!("{expected}Cookie: domand_bid=b\r\n")
         );
+    }
+
+    #[test]
+    fn ffmpeg_arguments_never_carry_the_login_session() {
+        let session = SessionStore::empty();
+        session.set("user_session_1_x".into());
+        assert_eq!(domand_cookie(&session), None);
+        session.set_domand_bid("bid".into());
+        assert_eq!(domand_cookie(&session).as_deref(), Some("domand_bid=bid"));
     }
 
     #[test]

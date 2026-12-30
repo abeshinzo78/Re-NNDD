@@ -4,6 +4,7 @@ use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
+use crate::downloader::cookie_file::CookieFile;
 use crate::downloader::tools;
 use crate::error::ApiError;
 
@@ -64,18 +65,13 @@ where
 
     tokio::fs::create_dir_all(output_dir).await?;
 
-    let cookies_file = if let Some(ref cookie) = extra_cookie {
-        let path = output_dir.join(".cookies.txt");
-        let netscape = build_netscape_cookies(cookie);
-        if let Err(e) = tokio::fs::write(&path, netscape).await {
-            tracing::warn!(error = %e, "failed to write cookies file; falling back to no cookies");
-            None
-        } else {
-            Some(path)
-        }
-    } else {
-        None
-    };
+    let cookies_file = extra_cookie.as_deref().and_then(|cookie| {
+        CookieFile::create(app, cookie)
+            .inspect_err(|e| {
+                tracing::warn!(error = %e, "failed to write cookies file; falling back to no cookies");
+            })
+            .ok()
+    });
 
     let mut cmd = tools::tokio_command(&yt.command);
     #[cfg(unix)]
@@ -87,8 +83,8 @@ where
         cmd.arg("--ffmpeg-location").arg(&ff.command);
     }
 
-    if let Some(ref p) = cookies_file {
-        cmd.arg("--cookies").arg(p);
+    if let Some(file) = &cookies_file {
+        cmd.arg("--cookies").arg(file.path());
     }
 
     cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -151,7 +147,6 @@ where
                     let _ = child.kill().await;
                     let _ = stdout_handle.await;
                     let _ = stderr_handle.await;
-                    cleanup_cookies(cookies_file.as_ref()).await;
                     return Err(ApiError::DownloadCanceled);
                 }
             }
@@ -159,8 +154,7 @@ where
     };
     let _ = stdout_handle.await;
     let _ = stderr_handle.await;
-
-    cleanup_cookies(cookies_file.as_ref()).await;
+    drop(cookies_file);
 
     if !status.success() {
         return Err(ApiError::Downloader(format!(
@@ -213,12 +207,6 @@ where
     })
 }
 
-async fn cleanup_cookies(path: Option<&PathBuf>) {
-    if let Some(p) = path {
-        let _ = tokio::fs::remove_file(p).await;
-    }
-}
-
 fn kill_process_tree(pid: u32) {
     #[cfg(unix)]
     {
@@ -248,24 +236,6 @@ fn kill_process_tree(pid: u32) {
 enum StreamKind {
     Stdout,
     Stderr,
-}
-
-pub(crate) fn build_netscape_cookies(cookie_header: &str) -> String {
-    let mut out = String::from("# Netscape HTTP Cookie File\n");
-    let exp = "2147483647";
-    for kv in cookie_header.split(';') {
-        let kv = kv.trim();
-        let Some((k, v)) = kv.split_once('=') else {
-            continue;
-        };
-        let k = k.trim();
-        let v = v.trim();
-        if k.is_empty() {
-            continue;
-        }
-        out.push_str(&format!(".nicovideo.jp\tTRUE\t/\tTRUE\t{exp}\t{k}\t{v}\n"));
-    }
-    out
 }
 
 fn parse_progress_line(line: &str) -> Option<f64> {
@@ -321,22 +291,6 @@ mod tests {
     fn clamps_out_of_range() {
         assert_eq!(parse_progress_line("nndd-progress:-5%"), Some(0.0));
         assert_eq!(parse_progress_line("nndd-progress:200%"), Some(1.0));
-    }
-
-    #[test]
-    fn builds_netscape_cookies_from_header() {
-        let s = build_netscape_cookies("user_session=abc; nicosid=xyz");
-        assert!(s.starts_with("# Netscape HTTP Cookie File\n"));
-        assert!(s.contains(".nicovideo.jp\tTRUE\t/\tTRUE\t2147483647\tuser_session\tabc\n"));
-        assert!(s.contains(".nicovideo.jp\tTRUE\t/\tTRUE\t2147483647\tnicosid\txyz\n"));
-    }
-
-    #[test]
-    fn netscape_cookies_skips_invalid_pairs() {
-        let s = build_netscape_cookies("=novalue; user_session=abc; broken");
-        assert_eq!(s.matches("\tuser_session\tabc\n").count(), 1);
-        assert!(!s.contains("\tnovalue\t"));
-        assert!(!s.contains("\tbroken\t"));
     }
 
     #[test]

@@ -16,6 +16,7 @@ export type AppInfo = {
   videosDir: string;
   dbPath: string;
   localServerPort: number;
+  localServerUrl: string;
   ytdlpAvailable: boolean;
   ytdlpVersion: string | null;
   ytdlpSource: BinarySource;

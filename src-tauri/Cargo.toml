@@ -67,6 +67,7 @@ time = { version = "0.3", features = ["parsing"] }
 regex = "1"
 parking_lot = "0.12"
 rand = "0.8"
+tempfile = "3"
 
 # 内蔵 HTTP サーバー (local_server.rs)
 # WebKitGTK の <video> は Blob URL だと後方 seek で GOP リセットがうまく
@@ -76,7 +77,6 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 
 [dev-dependencies]
-tempfile = "3"
 mockito = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 

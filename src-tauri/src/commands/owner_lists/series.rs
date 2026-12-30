@@ -7,13 +7,13 @@ use tauri::State;
 
 use crate::api::auth::SessionStore;
 use crate::api::nvapi;
-use crate::api::video::server_response_meta;
+use crate::api::video::server_response_value;
 use crate::commands::nv_http::{build_nv_client, nv_fetch_paged_list, nv_get_json};
 use crate::commands::validate_owner_id;
+use crate::downloader::cookie_file::CookieFile;
 use crate::downloader::tasks::DownloadTasks;
-use crate::downloader::{tools, ytdlp};
+use crate::downloader::tools;
 use crate::error::{ApiError, AppError, Result};
-use crate::util::html::html_unescape;
 use crate::util::json::json_value_as_id_string;
 
 use super::{build_user_video_item, owner_ids, UserVideoItem, UserVideosResponse};
@@ -181,14 +181,8 @@ fn item_content_id(v: &Value) -> String {
 }
 
 fn extract_series_videos_from_html(html: &str) -> Vec<UserVideoItem> {
-    let json_str = match server_response_meta(html) {
-        Some(s) => html_unescape(s),
-        None => return Vec::new(),
-    };
-
-    let root: Value = match serde_json::from_str(&json_str) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    let Some(root) = server_response_value(html) else {
+        return Vec::new();
     };
 
     let items_val = root
@@ -260,22 +254,11 @@ async fn fetch_series_videos_via_ytdlp(
 
     let url = format!("https://www.nicovideo.jp/series/{series_id}");
 
-    let tmp_dir = std::env::temp_dir().join("nndd-series");
-    tokio::fs::create_dir_all(&tmp_dir)
-        .await
-        .map_err(|e| AppError::Other(format!("一時ディレクトリ作成失敗: {e}")))?;
-    let cookies_file = if let Some(ref cookie) = cookie_header {
-        let path = tmp_dir.join("cookies.txt");
-        let netscape = ytdlp::build_netscape_cookies(cookie);
-        if let Err(e) = tokio::fs::write(&path, netscape).await {
-            tracing::warn!(error = %e, "failed to write yt-dlp cookies file");
-            None
-        } else {
-            Some(path)
-        }
-    } else {
-        None
-    };
+    let cookies_file = cookie_header.as_deref().and_then(|cookie| {
+        CookieFile::create(app, cookie)
+            .inspect_err(|e| tracing::warn!(error = %e, "failed to write yt-dlp cookies file"))
+            .ok()
+    });
 
     let mut cmd = tools::tokio_command(&yt.command);
     cmd.arg("--dump-json")
@@ -283,8 +266,8 @@ async fn fetch_series_videos_via_ytdlp(
         .arg("--no-warnings")
         .arg("--no-colors");
 
-    if let Some(ref p) = cookies_file {
-        cmd.arg("--cookies").arg(p);
+    if let Some(file) = &cookies_file {
+        cmd.arg("--cookies").arg(file.path());
     }
 
     cmd.arg(&url)
@@ -296,9 +279,7 @@ async fn fetch_series_videos_via_ytdlp(
         .await
         .map_err(|e| AppError::Other(format!("yt-dlp 実行失敗: {e}")))?;
 
-    if let Some(ref p) = cookies_file {
-        let _ = tokio::fs::remove_file(p).await;
-    }
+    drop(cookies_file);
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -481,6 +462,21 @@ mod tests {
         assert_eq!(items[1].content_id, "sm2");
         assert_eq!(items[1].user_id, Some(6));
         assert!(extract_series_videos_from_html("<html></html>").is_empty());
+    }
+
+    #[test]
+    fn series_titles_cannot_change_the_parsed_items() {
+        let title = "a&#34;,&#34;id&#34;:&#34;sm666";
+        let payload = serde_json::json!({
+            "data": { "response": { "items": [{ "title": title, "id": "sm1" }] } }
+        })
+        .to_string();
+        let escaped = payload.replace('&', "&amp;").replace('"', "&quot;");
+        let html = format!("<meta name=\"server-response\" content=\"{escaped}\">");
+        let items = extract_series_videos_from_html(&html);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].content_id, "sm1");
+        assert_eq!(items[0].title, title);
     }
 
     #[test]

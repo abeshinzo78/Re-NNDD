@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
+use tokio::io::AsyncReadExt;
 
-use crate::plugins::manifest::{ManifestError, PluginManifest};
+use crate::plugins::manifest::{is_portable_plugin_id, ManifestError, PluginManifest};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -33,6 +34,8 @@ pub enum InstallError {
     EntryMissing { entry: String },
     #[error("size limit exceeded ({reason})")]
     SizeLimit { reason: String },
+    #[error("not a regular file: {0}")]
+    NotAFile(String),
 }
 
 const MAX_ENTRY_BYTES: u64 = 50 * 1024 * 1024;
@@ -53,17 +56,25 @@ pub async fn install_from_zip_path(
     replace: bool,
     app_version: &str,
 ) -> Result<InstallResult, InstallError> {
+    let too_large = |size: u64| InstallError::SizeLimit {
+        reason: format!("zip file size {size} exceeds limit {MAX_ZIP_FILE_BYTES}"),
+    };
     let meta = tokio::fs::metadata(zip_path).await?;
-    if meta.len() > MAX_ZIP_FILE_BYTES {
-        return Err(InstallError::SizeLimit {
-            reason: format!(
-                "zip file size {} exceeds limit {}",
-                meta.len(),
-                MAX_ZIP_FILE_BYTES
-            ),
-        });
+    if !meta.is_file() {
+        return Err(InstallError::NotAFile(zip_path.display().to_string()));
     }
-    let bytes = tokio::fs::read(zip_path).await?;
+    if meta.len() > MAX_ZIP_FILE_BYTES {
+        return Err(too_large(meta.len()));
+    }
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(zip_path)
+        .await?
+        .take(MAX_ZIP_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > MAX_ZIP_FILE_BYTES {
+        return Err(too_large(bytes.len() as u64));
+    }
     install_from_zip_bytes(plugins_root, &bytes, replace, app_version)
 }
 
@@ -79,6 +90,13 @@ pub fn install_from_zip_bytes(
 
     let manifest_text = read_manifest_text(&mut archive)?;
     let manifest = PluginManifest::parse_and_validate(&manifest_text, Some(app_version))?;
+    if cfg!(windows) && !is_portable_plugin_id(&manifest.id) {
+        return Err(ManifestError::Invalid(format!(
+            "id {:?} cannot be a folder name on Windows",
+            manifest.id
+        ))
+        .into());
+    }
 
     if !contains_file(&mut archive, &manifest.entry)? {
         return Err(InstallError::EntryMissing {
@@ -624,6 +642,47 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let nonexistent = tmp.path().join("nope");
         cleanup_stale_dirs(&nonexistent);
+    }
+
+    #[tokio::test]
+    async fn installs_from_a_file_and_refuses_anything_else() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("plugins");
+        std::fs::create_dir(&root).unwrap();
+        let zip_path = tmp.path().join("demo.zip");
+        let body = zip_with(&[
+            ("manifest.json", &manifest_bytes("com.example.file")),
+            ("index.js", b"export const x = 1;"),
+        ]);
+        std::fs::write(&zip_path, body).unwrap();
+        let installed = install_from_zip_path(&root, &zip_path, false, "0.1.0")
+            .await
+            .unwrap();
+        assert_eq!(installed.manifest.id, "com.example.file");
+
+        let err = install_from_zip_path(&root, tmp.path(), false, "0.1.0")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, InstallError::NotAFile(_)), "{err:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ids_that_share_a_folder_on_windows_are_refused() {
+        let tmp = TempDir::new().unwrap();
+        let install = |id: &str| {
+            let body = zip_with(&[
+                ("manifest.json", &manifest_bytes(id)),
+                ("index.js", b"export const x = 1;"),
+            ]);
+            install_from_zip_bytes(tmp.path(), &body, true, "0.1.0")
+        };
+        let original = install("com.example.demo").unwrap();
+        for id in ["com.example.demo.", "nul", "com1.example"] {
+            let err = install(id).unwrap_err();
+            assert!(matches!(err, InstallError::Manifest(_)), "{id}: {err:?}");
+        }
+        assert!(original.installed_at.join("index.js").exists());
     }
 
     #[test]

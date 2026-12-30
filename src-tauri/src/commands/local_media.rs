@@ -10,14 +10,14 @@ use crate::library::db::LibraryHandle;
 use crate::library::videos;
 use crate::local_server::LocalServer;
 
+use super::watch::validate_domand_url;
 use super::{app_data_dir, validate_video_id, video_dir};
 
-const KEPT_VIDEO_FILES: [&str; 7] = [
+const KEPT_VIDEO_FILES: [&str; 6] = [
     "video.mp4",
     "audio.mp4",
     "thumbnail.jpg",
     "description.txt",
-    ".cookies.txt",
     ".src-video.mp4",
     ".src-audio.mp4",
 ];
@@ -90,10 +90,7 @@ pub async fn delete_library_video(
 
 fn build_local_media_url(video_id: &str, file: &str, server: &LocalServer) -> Result<String> {
     validate_video_id(video_id)?;
-    Ok(format!(
-        "http://127.0.0.1:{}/v/{}/{}",
-        server.port, video_id, file
-    ))
+    Ok(format!("{}{video_id}/{file}", server.base_url()))
 }
 
 #[tauri::command]
@@ -184,6 +181,7 @@ pub async fn extract_video_frame(
     seek_sec: f64,
     app: tauri::AppHandle,
 ) -> Result<Option<String>> {
+    validate_video_id(&video_id)?;
     let video_path = video_dir(&app_data_dir(&app)?, &video_id).join("video.mp4");
     if !video_path.exists() {
         return Ok(None);
@@ -199,6 +197,7 @@ pub async fn extract_online_frame(
     seek_sec: f64,
     app: tauri::AppHandle,
 ) -> Result<Option<String>> {
+    validate_domand_url(&hls_url)?;
     Ok(encode_png(
         ffmpeg::extract_frame_from_url(Some(&app), &hls_url, seek_sec).await,
     ))
@@ -221,18 +220,19 @@ mod tests {
         for name in KEPT_VIDEO_FILES {
             tokio::fs::write(dir.join(name), b"keep").await.unwrap();
         }
-        for name in ["meta.json", "video.info.json"] {
+        for name in ["meta.json", "video.info.json", ".cookies.txt"] {
             tokio::fs::write(dir.join(name), b"0123456789")
                 .await
                 .unwrap();
         }
 
-        assert_eq!(remove_unneeded_files(root.path()).await.unwrap(), 20);
+        assert_eq!(remove_unneeded_files(root.path()).await.unwrap(), 30);
         for name in KEPT_VIDEO_FILES {
             assert!(dir.join(name).exists(), "{name} を消してはいけない");
         }
         assert!(!dir.join("meta.json").exists());
         assert!(!dir.join("video.info.json").exists());
+        assert!(!dir.join(".cookies.txt").exists());
     }
 
     #[tokio::test]
